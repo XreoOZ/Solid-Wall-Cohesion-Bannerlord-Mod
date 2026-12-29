@@ -49,28 +49,28 @@ namespace SolidWallCohesion
     }
 
     [HarmonyPatch(typeof(TacticComponent))]
-    internal static class KeepSplitFormationsPatches
+    internal static class KeepSplitFormationsTacticPatches
     {
-        private static bool ShouldPreservePlayerFormations(TacticComponent instance)
+        internal static bool ShouldPreservePlayerFormations(Team team)
         {
             var cfg = ModSettings.Instance;
             if (cfg != null && (!cfg.EnableMod || !cfg.KeepSplitRegimentsOnDelegate))
             {
                 return false;
             }
-            return instance != null && instance.Team != null && instance.Team.IsPlayerTeam;
+            return team != null && team.IsPlayerTeam;
         }
 
         [HarmonyPrefix]
         [HarmonyPatch("ConsolidateFormations")]
         private static bool ConsolidateFormationsPrefix(
             TacticComponent __instance,
-            List<Formation> formationsToConsolidate,
+            List<Formation> formationsToBeConsolidated,
             ref List<Formation> __result)
         {
-            if (ShouldPreservePlayerFormations(__instance))
+            if (__instance != null && ShouldPreservePlayerFormations(__instance.Team))
             {
-                __result = formationsToConsolidate;
+                __result = formationsToBeConsolidated;
                 return false;
             }
             return true;
@@ -80,7 +80,28 @@ namespace SolidWallCohesion
         [HarmonyPatch("SplitFormationClassIntoGivenNumber")]
         private static bool SplitFormationClassPrefix(TacticComponent __instance)
         {
-            if (ShouldPreservePlayerFormations(__instance))
+            if (__instance != null && ShouldPreservePlayerFormations(__instance.Team))
+            {
+                return false;
+            }
+            return true;
+        }
+    }
+
+    [HarmonyPatch(typeof(Formation))]
+    internal static class PreventAITransferOnPlayerTeamPatch
+    {
+        [HarmonyPrefix]
+        [HarmonyPatch("TransferUnitsAux")]
+        private static bool TransferUnitsAuxPrefix(
+            Formation __instance,
+            bool isPlayerOrder)
+        {
+            if (!isPlayerOrder &&
+                __instance != null &&
+                KeepSplitFormationsTacticPatches.ShouldPreservePlayerFormations(__instance.Team) &&
+                Mission.Current != null &&
+                Mission.Current.IsDeploymentFinished)
             {
                 return false;
             }

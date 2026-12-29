@@ -184,15 +184,17 @@ namespace SolidWallCohesion
                     distToRegiment = agent.Position.AsVec2.Distance(anchorAgent.Position.AsVec2);
                 }
 
-                bool farFromRegiment = hasValidAnchor && distToRegiment > MaxRegimentDrift && formation.CountOfUnits > 5;
+                bool isLooseOrScatter = IsLooseOrScatter(formation);
+                float effectiveMaxDrift = Math.Max(MaxRegimentDrift, formation.Width * 0.65f + 10.0f);
+                bool farFromRegiment = hasValidAnchor && distToRegiment > effectiveMaxDrift && formation.CountOfUnits > 5;
                 bool isCharging = IsFormationCharging(formation);
                 bool outnumberedInGang = gangEnemies >= gangAllies * 2;
-                bool isolatedFromWall = closeAllies == 0 || supportAllies <= 1;
+                bool isolatedFromWall = !isLooseOrScatter && (closeAllies == 0 || supportAllies <= 1);
 
                 // 1. Moral Scaling: bonus hanya jika dekat dengan regimen utama (anti mini-gang terpisah)
                 if (ai != null)
                 {
-                    if (!farFromRegiment && supportAllies >= 5 && closeAllies >= 1 && !outnumberedInGang)
+                    if (!farFromRegiment && supportAllies >= 5 && (isLooseOrScatter || closeAllies >= 1) && !outnumberedInGang)
                     {
                         float maxBoostedMorale = Math.Max(ai.InitialMorale * 1.25f, 100f);
                         if (ai.Morale < maxBoostedMorale)
@@ -215,16 +217,20 @@ namespace SolidWallCohesion
                 }
 
                 // 2. Regroup Logic:
+                // - Saat Loose/Scatter: jangan ditarik ke tengah (biar bisa spread out rapi).
                 // - Saat Charge: berani maju kalau 1v1/imbang di 5m; jika kalah 1v2 (outnumberedInGang) -> mundur cari cluster utama regimen.
-                // - Saat non-Charge (ShieldWall/Line/dll): haram terpisah dari regimen utama / terisolasi -> wajib balik ke cluster utama regimen.
+                // - Saat non-Charge (ShieldWall/Line/Square): hanya tarik unit yang benar-benar nyasar jauh di luar lebar formasi atau terisolasi.
                 bool shouldRegroup = false;
-                if (isCharging)
+                if (!isLooseOrScatter)
                 {
-                    shouldRegroup = outnumberedInGang || (farFromRegiment && gangEnemies == 0);
-                }
-                else
-                {
-                    shouldRegroup = farFromRegiment || isolatedFromWall;
+                    if (isCharging)
+                    {
+                        shouldRegroup = outnumberedInGang || (farFromRegiment && gangEnemies == 0);
+                    }
+                    else
+                    {
+                        shouldRegroup = farFromRegiment || isolatedFromWall;
+                    }
                 }
 
                 if (shouldRegroup && hasValidAnchor && EnableRegroupPullBack)
@@ -241,8 +247,8 @@ namespace SolidWallCohesion
                 }
                 else
                 {
-                    // Lepas kontrol jika sudah kembali dekat regimen atau kembali seimbang
-                    if (!hasValidAnchor || distToRegiment <= RejoinRegimentDist || (!isCharging && !isolatedFromWall) || (isCharging && !outnumberedInGang))
+                    // Lepas kontrol jika sudah kembali dekat regimen atau kembali seimbang atau mode Loose/Scatter
+                    if (isLooseOrScatter || !hasValidAnchor || distToRegiment <= RejoinRegimentDist || (!isCharging && !isolatedFromWall && !farFromRegiment) || (isCharging && !outnumberedInGang))
                     {
                         ReleaseScriptedIfNeeded(agent);
                     }
@@ -663,6 +669,17 @@ namespace SolidWallCohesion
                     }
                 }
             }
+        }
+
+        private bool IsLooseOrScatter(Formation formation)
+        {
+            if (formation == null)
+            {
+                return false;
+            }
+            var arr = formation.ArrangementOrder.OrderEnum;
+            return arr == ArrangementOrder.ArrangementOrderEnum.Loose ||
+                   arr == ArrangementOrder.ArrangementOrderEnum.Scatter;
         }
 
         private bool IsFormationCharging(Formation formation)
