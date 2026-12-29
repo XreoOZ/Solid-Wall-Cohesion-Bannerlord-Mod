@@ -34,6 +34,7 @@ namespace SolidWallCohesion
         private bool _keepSplitRegimentsOnDelegate = true;
         private bool _enableCombatSpacing = true;
         private bool _showMoraleBar = true;
+        private bool _shieldWallStayStill = true;
 
         private float _closeCohesionRadius = 3.0f;
         private float _gangRadius = 5.0f;
@@ -49,7 +50,7 @@ namespace SolidWallCohesion
         private int _globalRoutRatio = 4;
 
         private float _widthMatchDepthFactor = 0.40f;
-        private float _minCombatSpacing = 2.2f;
+        private float _minCombatSpacing = 3.5f;
         private float _shieldWallInfantryTriggerDist = 50.0f;
         private float _shieldWallRangedTriggerDist = 140.0f;
 
@@ -115,6 +116,14 @@ namespace SolidWallCohesion
         {
             get { return _showMoraleBar; }
             set { if (_showMoraleBar != value) { _showMoraleBar = value; OnPropertyChanged(); } }
+        }
+
+        [SettingPropertyBool("ShieldWall Stay Still in Rank", HintText = "In Shield Wall, soldiers hold their ground and fight from their rank instead of stepping forward and running back.", Order = 8, RequireRestart = false)]
+        [SettingPropertyGroup("1. General", GroupOrder = 0)]
+        public bool ShieldWallStayStill
+        {
+            get { return _shieldWallStayStill; }
+            set { if (_shieldWallStayStill != value) { _shieldWallStayStill = value; OnPropertyChanged(); } }
         }
 
         [SettingPropertyFloatingInteger("Close Cohesion Radius (m)", 1.5f, 6.0f, "0.0 'm'", HintText = "Shoulder-to-shoulder distance to nearest ally.", Order = 0, RequireRestart = false)]
@@ -213,7 +222,7 @@ namespace SolidWallCohesion
             set { if (_widthMatchDepthFactor != value) { _widthMatchDepthFactor = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyFloatingInteger("Min Combat / Spear Spacing (m)", 1.0f, 4.0f, "0.0 'm'", HintText = "Center-to-center distance kept from enemies (2.2m = ~1.3m shield-to-shield gap).", Order = 1, RequireRestart = false)]
+        [SettingPropertyFloatingInteger("Min Combat / Spear Spacing (m)", 1.0f, 5.0f, "0.0 'm'", HintText = "Center-to-center distance kept from enemies (3.5m = spacious spear wall gap).", Order = 1, RequireRestart = false)]
         [SettingPropertyGroup("4. Width Matching", GroupOrder = 3)]
         public float MinCombatSpacing
         {

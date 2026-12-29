@@ -32,6 +32,7 @@ namespace SolidWallCohesion
         private static bool EnableOverwhelmRout { get { return Cfg == null || Cfg.EnableOverwhelmRout; } }
         private static bool EnableCombatSpacing { get { return Cfg == null || Cfg.EnableCombatSpacing; } }
         private static bool ShowMoraleBar { get { return Cfg == null || Cfg.ShowMoraleBar; } }
+        private static bool ShieldWallStayStill { get { return Cfg == null || Cfg.ShieldWallStayStill; } }
 
         private static float CloseCohesionRadius { get { return Cfg != null ? Cfg.CloseCohesionRadius : 3.0f; } }
         private static float GangRadius { get { return Cfg != null ? Cfg.GangRadius : 5.0f; } }
@@ -46,7 +47,7 @@ namespace SolidWallCohesion
         private static int GlobalRoutMaxAllies { get { return Cfg != null ? Cfg.GlobalRoutMaxAllies : 15; } }
         private static int GlobalRoutRatio { get { return Cfg != null ? Cfg.GlobalRoutRatio : 4; } }
         private static float WidthMatchDepthFactor { get { return Cfg != null ? Cfg.WidthMatchDepthFactor : 0.40f; } }
-        private static float MinCombatSpacing { get { return Cfg != null ? Cfg.MinCombatSpacing : 2.2f; } }
+        private static float MinCombatSpacing { get { return Cfg != null ? Cfg.MinCombatSpacing : 3.5f; } }
         private static float ShieldWallInfantryTriggerDist { get { return Cfg != null ? Cfg.ShieldWallInfantryTriggerDist : 50.0f; } }
         private static float ShieldWallRangedTriggerDist { get { return Cfg != null ? Cfg.ShieldWallRangedTriggerDist : 140.0f; } }
 
@@ -281,12 +282,17 @@ namespace SolidWallCohesion
                 }
 
                 // 2. Regroup Logic:
-                // - Saat non-Charge (ShieldWall/Line/Move): JANGAN bajak gerakan dengan SetScriptedPosition (biar engine Formation menggerakkan ke slot masing-masing tanpa stuck!).
-                // - Hanya saat Charge & kalah jumlah (1v2 di 5m): tarik mundur ke slot formasi atau cluster utama regimen.
+                // - Saat Charge: jika kalah 1v2 di 5m ATAU lari maju sendirian (isolatedFromWall / farFromRegiment) -> tarik balik ke barisan utama (mencegah 1-5 orang ngejar sendirian saat musuh disengage!).
+                // - Saat non-Charge (ShieldWall/Line/Move): biarkan engine Formation mengatur gerakan, kecuali di ShieldWallStayStill ketika sudah berhadapan musuh.
                 bool shouldRegroup = false;
                 if (!isLooseOrScatter && isCharging)
                 {
-                    shouldRegroup = outnumberedInGang || (farFromRegiment && gangEnemies == 0);
+                    shouldRegroup = outnumberedInGang || isolatedFromWall || farFromRegiment;
+                }
+
+                if (!isLooseOrScatter && !isCharging && isolatedFromWall && agent.GetTargetAgent() != null)
+                {
+                    agent.InvalidateTargetAgent();
                 }
 
                 if (shouldRegroup && EnableRegroupPullBack)
@@ -375,8 +381,14 @@ namespace SolidWallCohesion
                     continue;
                 }
 
-                // Jika formasi sedang diperintah Move / Follow / FallBack / Stop (bukan Charge/Advance), jangan tahan prajurit!
-                if (!IsFormationAdvancingOrCharging(form))
+                // Jika formasi sedang diperintah Move / Follow / FallBack / Stop (bukan Charge/Advance),
+                // kecuali mode ShieldWallStayStill saat sedang berdiri diam menghadapi musuh dekat (< 3.5m)
+                bool isShieldWallHold = ShieldWallStayStill &&
+                    form.ArrangementOrder.OrderEnum == ArrangementOrder.ArrangementOrderEnum.ShieldWall &&
+                    !IsFormationCharging(form) &&
+                    (!form.OrderPositionIsValid || form.QuerySystem.AverageAllyPosition.DistanceSquared(form.OrderPosition) <= 16.0f);
+
+                if (!IsFormationAdvancingOrCharging(form) && !isShieldWallHold)
                 {
                     ReleaseScriptedIfNeeded(agent);
                     continue;
@@ -387,12 +399,13 @@ namespace SolidWallCohesion
                     continue;
                 }
 
+                float searchRadius = isShieldWallHold ? Math.Max(holdBuffer, 3.2f) : holdBuffer;
                 Vec2 pos = agent.Position.AsVec2;
                 _nearbyBuffer.Clear();
-                Mission.GetNearbyEnemyAgents(pos, holdBuffer, agent.Team, _nearbyBuffer);
+                Mission.GetNearbyEnemyAgents(pos, searchRadius, agent.Team, _nearbyBuffer);
 
                 Agent closestEnemy = null;
-                float bestDistSq = holdBuffer * holdBuffer;
+                float bestDistSq = searchRadius * searchRadius;
                 for (int j = 0; j < _nearbyBuffer.Count; j++)
                 {
                     Agent enemy = _nearbyBuffer[j];
@@ -857,9 +870,13 @@ namespace SolidWallCohesion
                         targetW = maxSafeW;
                     }
 
-                    if (Math.Abs(form.Width - targetW) > 3.0f)
+                    float nowW = Mission.CurrentTime;
+                    float lastWChange;
+                    _lastArrangementChangeTime.TryGetValue(form, out lastWChange);
+                    if (nowW - lastWChange >= 6.0f && Math.Abs(form.Width - targetW) > 5.0f)
                     {
                         form.SetFormOrder(FormOrder.FormOrderCustom(targetW), true);
+                        _lastArrangementChangeTime[form] = nowW;
                     }
                 }
             }
