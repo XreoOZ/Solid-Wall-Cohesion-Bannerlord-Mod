@@ -12,6 +12,7 @@ namespace SolidWallCohesion
     {
         private const float PostDeploymentDelay = 2.0f;
         private const float CohesionCheckInterval = 0.5f;
+        private const float SpacingCheckInterval = 0.10f;
         private const float OddsCheckInterval = 1.0f;
         private const float WidthSyncInterval = 2.0f;
 
@@ -45,13 +46,14 @@ namespace SolidWallCohesion
         private static int GlobalRoutMaxAllies { get { return Cfg != null ? Cfg.GlobalRoutMaxAllies : 15; } }
         private static int GlobalRoutRatio { get { return Cfg != null ? Cfg.GlobalRoutRatio : 4; } }
         private static float WidthMatchDepthFactor { get { return Cfg != null ? Cfg.WidthMatchDepthFactor : 0.40f; } }
-        private static float MinCombatSpacing { get { return Cfg != null ? Cfg.MinCombatSpacing : 1.2f; } }
+        private static float MinCombatSpacing { get { return Cfg != null ? Cfg.MinCombatSpacing : 2.2f; } }
 
         private static readonly FieldInfo MovementOrderField =
             typeof(Formation).GetField("_movementOrder", BindingFlags.Instance | BindingFlags.NonPublic);
 
         private float _postDeployTimer;
         private float _cohesionTimer;
+        private float _spacingTimer;
         private float _oddsTimer;
         private float _widthSyncTimer;
         private bool _hasLoggedError;
@@ -75,6 +77,7 @@ namespace SolidWallCohesion
             base.AfterStart();
             _postDeployTimer = 0f;
             _cohesionTimer = 0f;
+            _spacingTimer = 0f;
             _oddsTimer = 0f;
             _widthSyncTimer = 0f;
             _hasLoggedError = false;
@@ -128,6 +131,16 @@ namespace SolidWallCohesion
                 {
                     _cohesionTimer = 0f;
                     UpdateInfantryCohesionAndMorale(isField);
+                }
+
+                _spacingTimer += dt;
+                if (_spacingTimer >= SpacingCheckInterval)
+                {
+                    _spacingTimer = 0f;
+                    if (isField && EnableCombatSpacing)
+                    {
+                        UpdateCombatSpacingTick();
+                    }
                 }
 
                 _oddsTimer += dt;
@@ -286,16 +299,16 @@ namespace SolidWallCohesion
                         }
                     }
                 }
-                else if (EnableCombatSpacing && !isLooseOrScatter && TryApplyCombatSpacing(agent))
-                {
-                    // Jaga jarak ~1.2m dari musuh sambil tetap menghadap ke depan
-                }
                 else
                 {
                     // Lepas kontrol jika sudah kembali dekat regimen atau kembali seimbang atau mode Loose/Scatter
+                    // (Kecuali jika sedang ditahan oleh Combat Spacing)
                     if (isLooseOrScatter || !hasValidAnchor || distToRegiment <= RejoinRegimentDist || (!isCharging && !isolatedFromWall && !farFromRegiment) || (isCharging && !outnumberedInGang))
                     {
-                        ReleaseScriptedIfNeeded(agent);
+                        if (!EnableCombatSpacing || isLooseOrScatter)
+                        {
+                            ReleaseScriptedIfNeeded(agent);
+                        }
                     }
                 }
             }
@@ -326,58 +339,92 @@ namespace SolidWallCohesion
             }
         }
 
-        private bool TryApplyCombatSpacing(Agent agent)
+        private void UpdateCombatSpacingTick()
         {
-            if (Mission == null || Mission.Scene == null || !agent.CanBeAssignedForScriptedMovement())
+            if (Mission == null || Mission.Scene == null)
             {
-                return false;
+                return;
+            }
+
+            var agents = Mission.Agents;
+            if (agents == null)
+            {
+                return;
             }
 
             float minDist = MinCombatSpacing;
-            Vec2 pos = agent.Position.AsVec2;
+            float holdBuffer = minDist + 0.35f;
+            float stepBackThreshold = Math.Max(0.5f, minDist - 0.15f);
 
-            _nearbyBuffer.Clear();
-            Mission.GetNearbyEnemyAgents(pos, minDist, agent.Team, _nearbyBuffer);
-
-            Agent closestEnemy = null;
-            float bestDistSq = minDist * minDist;
-            for (int i = 0; i < _nearbyBuffer.Count; i++)
+            for (int i = 0; i < agents.Count; i++)
             {
-                Agent enemy = _nearbyBuffer[i];
-                if (enemy != null && enemy.IsActive() && enemy.IsHuman)
+                Agent agent = agents[i];
+                if (!IsEligibleInfantry(agent))
                 {
-                    float dSq = pos.DistanceSquared(enemy.Position.AsVec2);
-                    if (dSq < bestDistSq)
+                    continue;
+                }
+
+                Formation form = agent.Formation;
+                if (IsLooseOrScatter(form) || !agent.CanBeAssignedForScriptedMovement())
+                {
+                    continue;
+                }
+
+                Vec2 pos = agent.Position.AsVec2;
+                _nearbyBuffer.Clear();
+                Mission.GetNearbyEnemyAgents(pos, holdBuffer, agent.Team, _nearbyBuffer);
+
+                Agent closestEnemy = null;
+                float bestDistSq = holdBuffer * holdBuffer;
+                for (int j = 0; j < _nearbyBuffer.Count; j++)
+                {
+                    Agent enemy = _nearbyBuffer[j];
+                    if (enemy != null && enemy.IsActive() && enemy.IsHuman)
                     {
-                        bestDistSq = dSq;
-                        closestEnemy = enemy;
+                        float dSq = pos.DistanceSquared(enemy.Position.AsVec2);
+                        if (dSq < bestDistSq)
+                        {
+                            bestDistSq = dSq;
+                            closestEnemy = enemy;
+                        }
                     }
                 }
-            }
 
-            if (closestEnemy == null)
-            {
-                return false;
-            }
+                if (closestEnemy == null)
+                {
+                    // Ada ruang kosong di depan (musuh mundur/terkikis) -> lepas agar bisa maju!
+                    ReleaseScriptedIfNeeded(agent);
+                    continue;
+                }
 
-            Vec2 away = pos - closestEnemy.Position.AsVec2;
-            if (away.LengthSquared < 0.001f)
-            {
-                away = new Vec2(-agent.LookDirection.x, -agent.LookDirection.y);
-            }
-            away.Normalize();
+                float dist = (float)Math.Sqrt(bestDistSq);
+                Vec2 toEnemy = closestEnemy.Position.AsVec2 - pos;
+                if (toEnemy.LengthSquared < 0.001f)
+                {
+                    toEnemy = new Vec2(agent.LookDirection.x, agent.LookDirection.y);
+                }
+                toEnemy.Normalize();
+                float faceAngle = toEnemy.RotationInRadians;
 
-            Vec2 stepBack2D = pos + away * 0.7f;
-            WorldPosition backPos = new WorldPosition(Mission.Scene, new Vec3(stepBack2D.x, stepBack2D.y, agent.Position.z));
-            if (!IsValidNavPos(backPos))
-            {
-                return false;
-            }
+                WorldPosition targetPos;
+                if (dist < stepBackThreshold)
+                {
+                    // Terlalu dekat: mundur pelan sambil menghadap musuh
+                    Vec2 stepBack2D = pos - toEnemy * 0.55f;
+                    targetPos = new WorldPosition(Mission.Scene, new Vec3(stepBack2D.x, stepBack2D.y, agent.Position.z));
+                }
+                else
+                {
+                    // Sweet spot: tahan posisi di tempat agar ENGAGE tidak menabrakkan barisan
+                    targetPos = agent.GetWorldPosition();
+                }
 
-            float faceAngle = (-away).RotationInRadians;
-            agent.SetScriptedPositionAndDirection(ref backPos, faceAngle, false, Agent.AIScriptedFrameFlags.DoNotRun);
-            _scriptedAgents.Add(agent.Index);
-            return true;
+                if (IsValidNavPos(targetPos))
+                {
+                    agent.SetScriptedPositionAndDirection(ref targetPos, faceAngle, false, Agent.AIScriptedFrameFlags.DoNotRun);
+                    _scriptedAgents.Add(agent.Index);
+                }
+            }
         }
 
         private void ComputeFormationMainClusters()
@@ -747,7 +794,13 @@ namespace SolidWallCohesion
                         }
                     }
 
-                    // Hanya samakan lebar jika jumlah pasukan tidak jomplang parah (minimal 55% dari lawan)
+                    // Jika pasukan kita jauh lebih banyak (>110% lawan), jangan dikecilkan lebarnya (pertahankan keunggulan lebar/flanking!)
+                    if (form.CountOfUnits > opposingCount * 1.10f && form.Width >= opposingInfantryWidth)
+                    {
+                        continue;
+                    }
+
+                    // Jika jauh lebih sedikit (<55% lawan), jangan dipaksa melebar jadi 1 baris tipis
                     if (form.CountOfUnits < opposingCount * 0.55f)
                     {
                         continue;

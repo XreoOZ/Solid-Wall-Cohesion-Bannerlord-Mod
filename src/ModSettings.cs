@@ -49,7 +49,7 @@ namespace SolidWallCohesion
         private int _globalRoutRatio = 4;
 
         private float _widthMatchDepthFactor = 0.40f;
-        private float _minCombatSpacing = 1.2f;
+        private float _minCombatSpacing = 2.2f;
 
         [SettingPropertyBool("Enable Mod", HintText = "Master switch to enable or disable Solid Wall & Morale Realism.", Order = 0, RequireRestart = false)]
         [SettingPropertyGroup("1. General", GroupOrder = 0)]
@@ -211,7 +211,7 @@ namespace SolidWallCohesion
             set { if (_widthMatchDepthFactor != value) { _widthMatchDepthFactor = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyFloatingInteger("Min Combat / Spear Spacing (m)", 0.8f, 2.0f, "0.0 'm'", HintText = "Minimum distance infantry keep from enemies in front of them.", Order = 1, RequireRestart = false)]
+        [SettingPropertyFloatingInteger("Min Combat / Spear Spacing (m)", 1.0f, 4.0f, "0.0 'm'", HintText = "Center-to-center distance kept from enemies (2.2m = ~1.3m shield-to-shield gap).", Order = 1, RequireRestart = false)]
         [SettingPropertyGroup("4. Width Matching", GroupOrder = 3)]
         public float MinCombatSpacing
         {
