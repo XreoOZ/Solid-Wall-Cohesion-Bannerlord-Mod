@@ -370,7 +370,19 @@ namespace SolidWallCohesion
                 }
 
                 Formation form = agent.Formation;
-                if (IsLooseOrScatter(form) || _regroupingAgents.Contains(agent.Index) || !agent.CanBeAssignedForScriptedMovement())
+                if (IsLooseOrScatter(form) || _regroupingAgents.Contains(agent.Index))
+                {
+                    continue;
+                }
+
+                // Jika formasi sedang diperintah Move / Follow / FallBack / Stop (bukan Charge/Advance), jangan tahan prajurit!
+                if (!IsFormationAdvancingOrCharging(form))
+                {
+                    ReleaseScriptedIfNeeded(agent);
+                    continue;
+                }
+
+                if (!agent.CanBeAssignedForScriptedMovement())
                 {
                     continue;
                 }
@@ -384,13 +396,17 @@ namespace SolidWallCohesion
                 for (int j = 0; j < _nearbyBuffer.Count; j++)
                 {
                     Agent enemy = _nearbyBuffer[j];
-                    if (enemy != null && enemy.IsActive() && enemy.IsHuman)
+                    if (enemy != null && enemy.IsActive() && enemy.IsHuman && !enemy.HasMount)
                     {
-                        float dSq = pos.DistanceSquared(enemy.Position.AsVec2);
-                        if (dSq < bestDistSq)
+                        CommonAIComponent eAi = enemy.CommonAIComponent;
+                        if (eAi == null || (!eAi.IsRetreating && !eAi.IsPanicked))
                         {
-                            bestDistSq = dSq;
-                            closestEnemy = enemy;
+                            float dSq = pos.DistanceSquared(enemy.Position.AsVec2);
+                            if (dSq < bestDistSq)
+                            {
+                                bestDistSq = dSq;
+                                closestEnemy = enemy;
+                            }
                         }
                     }
                 }
@@ -1025,6 +1041,23 @@ namespace SolidWallCohesion
                    arr == ArrangementOrder.ArrangementOrderEnum.Scatter;
         }
 
+        private bool IsFormationAdvancingOrCharging(Formation formation)
+        {
+            if (formation == null || MovementOrderField == null)
+            {
+                return false;
+            }
+            object val = MovementOrderField.GetValue(formation);
+            if (!(val is MovementOrder))
+            {
+                return false;
+            }
+            MovementOrder order = (MovementOrder)val;
+            return order.OrderEnum == MovementOrder.MovementOrderEnum.Charge ||
+                   order.OrderEnum == MovementOrder.MovementOrderEnum.ChargeToTarget ||
+                   order.OrderEnum == MovementOrder.MovementOrderEnum.Advance;
+        }
+
         private bool IsFormationCharging(Formation formation)
         {
             if (formation == null || MovementOrderField == null)
@@ -1088,6 +1121,8 @@ namespace SolidWallCohesion
                     _scriptedAgents.Remove(agent.Index);
                     if (agent.IsActive() && agent.IsAIControlled)
                     {
+                        agent.SetScriptedFlags(Agent.AIScriptedFrameFlags.None);
+                        agent.ClearTargetFrame();
                         agent.DisableScriptedMovement();
                     }
                 }
