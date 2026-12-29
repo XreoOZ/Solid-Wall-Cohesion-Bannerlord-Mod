@@ -50,7 +50,7 @@ namespace SolidWallCohesion
         private int _globalRoutRatio = 4;
 
         private float _widthMatchDepthFactor = 0.40f;
-        private float _minCombatSpacing = 3.5f;
+        private float _minCombatSpacing = 3.0f;
         private float _shieldWallInfantryTriggerDist = 50.0f;
         private float _shieldWallRangedTriggerDist = 140.0f;
 
@@ -222,7 +222,7 @@ namespace SolidWallCohesion
             set { if (_widthMatchDepthFactor != value) { _widthMatchDepthFactor = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyFloatingInteger("Min Combat / Spear Spacing (m)", 1.0f, 5.0f, "0.0 'm'", HintText = "Center-to-center distance kept from enemies (3.5m = spacious spear wall gap).", Order = 1, RequireRestart = false)]
+        [SettingPropertyFloatingInteger("Min Combat / Spear Spacing (m)", 1.0f, 5.0f, "0.0 'm'", HintText = "Center-to-center distance kept from enemies (3.0m = balanced spear wall gap).", Order = 1, RequireRestart = false)]
         [SettingPropertyGroup("4. Width Matching", GroupOrder = 3)]
         public float MinCombatSpacing
         {

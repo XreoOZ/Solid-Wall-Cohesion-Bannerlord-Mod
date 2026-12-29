@@ -47,7 +47,7 @@ namespace SolidWallCohesion
         private static int GlobalRoutMaxAllies { get { return Cfg != null ? Cfg.GlobalRoutMaxAllies : 15; } }
         private static int GlobalRoutRatio { get { return Cfg != null ? Cfg.GlobalRoutRatio : 4; } }
         private static float WidthMatchDepthFactor { get { return Cfg != null ? Cfg.WidthMatchDepthFactor : 0.40f; } }
-        private static float MinCombatSpacing { get { return Cfg != null ? Cfg.MinCombatSpacing : 3.5f; } }
+        private static float MinCombatSpacing { get { return Cfg != null ? Cfg.MinCombatSpacing : 3.0f; } }
         private static float ShieldWallInfantryTriggerDist { get { return Cfg != null ? Cfg.ShieldWallInfantryTriggerDist : 50.0f; } }
         private static float ShieldWallRangedTriggerDist { get { return Cfg != null ? Cfg.ShieldWallRangedTriggerDist : 140.0f; } }
 
@@ -233,13 +233,12 @@ namespace SolidWallCohesion
                 float effectiveMaxDrift = Math.Max(MaxRegimentDrift, formation.Width * 0.65f + 10.0f);
                 bool farFromRegiment = hasValidAnchor && distToRegiment > effectiveMaxDrift && formation.CountOfUnits > 5;
                 bool isCharging = IsFormationCharging(formation);
-                bool outnumberedInGang = gangEnemies >= gangAllies * 2;
                 bool isolatedFromWall = !isLooseOrScatter && (closeAllies == 0 || supportAllies <= 1);
 
-                // 1. Moral Scaling: bonus hanya jika dekat dengan regimen utama (anti mini-gang terpisah)
+                // 1. Moral Scaling: bonus hanya jika dekat dengan regimen utama
                 if (ai != null)
                 {
-                    if (!farFromRegiment && supportAllies >= 5 && (isLooseOrScatter || closeAllies >= 1) && !outnumberedInGang)
+                    if (!farFromRegiment && supportAllies >= 5 && (isLooseOrScatter || closeAllies >= 1))
                     {
                         float maxBoostedMorale = Math.Max(ai.InitialMorale * 1.25f, 100f);
                         if (ai.Morale < maxBoostedMorale)
@@ -247,7 +246,7 @@ namespace SolidWallCohesion
                             ai.Morale = Math.Min(maxBoostedMorale, ai.Morale + SolidWallMoraleBonus);
                         }
                     }
-                    else if (farFromRegiment || isolatedFromWall || (isCharging && outnumberedInGang))
+                    else if (farFromRegiment || isolatedFromWall)
                     {
                         if (ai.Morale > WaveringMoraleFloor)
                         {
@@ -281,46 +280,36 @@ namespace SolidWallCohesion
                     continue;
                 }
 
-                // 2. Regroup Logic:
-                // - Saat Charge: jika kalah 1v2 di 5m ATAU lari maju sendirian (isolatedFromWall / farFromRegiment) -> tarik balik ke barisan utama (mencegah 1-5 orang ngejar sendirian saat musuh disengage!).
-                // - Saat non-Charge (ShieldWall/Line/Move): biarkan engine Formation mengatur gerakan, kecuali di ShieldWallStayStill ketika sudah berhadapan musuh.
-                bool shouldRegroup = false;
-                if (!isLooseOrScatter && isCharging)
+                // 2. Regroup & Strict Formation Discipline:
+                // - Mode Non-Charge (Move to Position / ShieldWall / Line / Advance): HARAM keluar barisan -> harus gerak 1 regimen!
+                //   Jika ada prajurit terisolasi atau keluar > 2.5m dari slot formasinya, reset target kejarannya agar tetap ikut barisan.
+                // - Mode Charge: mini-gang diizinkan (tidak ditarik mundur).
+                if (!isLooseOrScatter && !isCharging && EnableRegroupPullBack)
                 {
-                    shouldRegroup = outnumberedInGang || isolatedFromWall || farFromRegiment;
-                }
-
-                if (!isLooseOrScatter && !isCharging && isolatedFromWall && agent.GetTargetAgent() != null)
-                {
-                    agent.InvalidateTargetAgent();
-                }
-
-                if (shouldRegroup && EnableRegroupPullBack)
-                {
-                    if (agent.CanBeAssignedForScriptedMovement())
+                    bool driftedFromSlot = false;
+                    if (formation.OrderPositionIsValid)
                     {
-                        WorldPosition targetPos = formation.OrderPositionIsValid
-                            ? formation.GetOrderPositionOfUnit(agent)
-                            : (hasValidAnchor ? anchorAgent.GetWorldPosition() : WorldPosition.Invalid);
-                        if (IsValidNavPos(targetPos))
+                        WorldPosition slotPos = formation.GetOrderPositionOfUnit(agent);
+                        if (slotPos.IsValid && agent.Position.AsVec2.DistanceSquared(slotPos.AsVec2) > 6.25f)
                         {
-                            agent.SetScriptedPosition(ref targetPos, false, Agent.AIScriptedFrameFlags.NoAttack);
-                            _scriptedAgents.Add(agent.Index);
-                            _regroupingAgents.Add(agent.Index);
+                            driftedFromSlot = true;
                         }
                     }
+
+                    if ((isolatedFromWall || farFromRegiment || driftedFromSlot) && agent.GetTargetAgent() != null)
+                    {
+                        agent.InvalidateTargetAgent();
+                    }
                 }
-                else
+
+                if (_regroupingAgents.Contains(agent.Index))
                 {
-                    if (_regroupingAgents.Contains(agent.Index))
-                    {
-                        _regroupingAgents.Remove(agent.Index);
-                        ReleaseScriptedIfNeeded(agent);
-                    }
-                    else if (isLooseOrScatter || !EnableCombatSpacing)
-                    {
-                        ReleaseScriptedIfNeeded(agent);
-                    }
+                    _regroupingAgents.Remove(agent.Index);
+                    ReleaseScriptedIfNeeded(agent);
+                }
+                else if (isLooseOrScatter || !EnableCombatSpacing)
+                {
+                    ReleaseScriptedIfNeeded(agent);
                 }
             }
 
