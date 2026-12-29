@@ -415,13 +415,31 @@ namespace SolidWallCohesion
                     continue;
                 }
 
+                // Charge harus tembus sampai ke musuh — jangan di-pin
+                if (IsFormationCharging(form))
+                {
+                    ReleaseScriptedIfNeeded(agent);
+                    continue;
+                }
+
+                Vec2 pos = agent.Position.AsVec2;
+
+                // Prajurit yang sudah engaged (target aktif dalam jarak melee) dibiarkan fight normal
+                // supaya barisan tetap bisa maneuver & push, bukan freeze bareng musuh
+                Agent currentTarget = agent.GetTargetAgent();
+                if (currentTarget != null && currentTarget.IsActive() &&
+                    pos.DistanceSquared(currentTarget.Position.AsVec2) <= 6.25f)
+                {
+                    ReleaseScriptedIfNeeded(agent);
+                    continue;
+                }
+
                 if (!agent.CanBeAssignedForScriptedMovement())
                 {
                     continue;
                 }
 
                 float searchRadius = isShieldWallHold ? Math.Max(holdBuffer, 3.2f) : holdBuffer;
-                Vec2 pos = agent.Position.AsVec2;
                 _nearbyBuffer.Clear();
                 Mission.GetNearbyEnemyAgents(pos, searchRadius, agent.Team, _nearbyBuffer);
 

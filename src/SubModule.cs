@@ -164,7 +164,7 @@ namespace SolidWallCohesion
     {
         [HarmonyPrefix]
         [HarmonyPatch("SetMovementOrder")]
-        private static void SetMovementOrderPrefix(Formation __instance, ref MovementOrder value)
+        private static void SetMovementOrderPrefix(Formation __instance, ref MovementOrder input)
         {
             var cfg = ModSettings.Instance;
             if (cfg != null && (!cfg.EnableMod || !cfg.AIInfantryAdvanceInsteadOfCharge))
@@ -182,17 +182,17 @@ namespace SolidWallCohesion
                 return;
             }
 
-            if (value.OrderEnum == MovementOrder.MovementOrderEnum.FallBack)
+            if (input.OrderEnum == MovementOrder.MovementOrderEnum.FallBack)
             {
                 __instance.SetFacingOrder(FacingOrder.FacingOrderLookAtEnemy);
                 return;
             }
 
             if (__instance.IsAIControlled &&
-                (value.OrderEnum == MovementOrder.MovementOrderEnum.Charge ||
-                 value.OrderEnum == MovementOrder.MovementOrderEnum.ChargeToTarget))
+                (input.OrderEnum == MovementOrder.MovementOrderEnum.Charge ||
+                 input.OrderEnum == MovementOrder.MovementOrderEnum.ChargeToTarget))
             {
-                value = MovementOrder.MovementOrderAdvance;
+                input = MovementOrder.MovementOrderAdvance;
             }
         }
     }
