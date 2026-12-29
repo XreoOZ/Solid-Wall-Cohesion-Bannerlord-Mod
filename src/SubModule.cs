@@ -86,6 +86,39 @@ namespace SolidWallCohesion
             }
             return true;
         }
+
+        [HarmonyPrefix]
+        [HarmonyPatch("ManageFormationCounts", new Type[] { })]
+        private static bool ManageFormationCountsNoArgsPrefix(TacticComponent __instance)
+        {
+            if (__instance != null && ShouldPreservePlayerFormations(__instance.Team))
+            {
+                return false;
+            }
+            return true;
+        }
+
+        [HarmonyPrefix]
+        [HarmonyPatch("ManageFormationCounts", new Type[] { typeof(int), typeof(int), typeof(int), typeof(int) })]
+        private static bool ManageFormationCountsArgsPrefix(TacticComponent __instance)
+        {
+            if (__instance != null && ShouldPreservePlayerFormations(__instance.Team))
+            {
+                return false;
+            }
+            return true;
+        }
+
+        [HarmonyPrefix]
+        [HarmonyPatch("AssignTacticFormations1121")]
+        private static bool AssignTacticFormations1121Prefix(TacticComponent __instance)
+        {
+            if (__instance != null && ShouldPreservePlayerFormations(__instance.Team))
+            {
+                return false;
+            }
+            return true;
+        }
     }
 
     [HarmonyPatch(typeof(Formation))]
@@ -99,6 +132,20 @@ namespace SolidWallCohesion
         {
             if (!isPlayerOrder &&
                 __instance != null &&
+                KeepSplitFormationsTacticPatches.ShouldPreservePlayerFormations(__instance.Team) &&
+                Mission.Current != null &&
+                Mission.Current.IsDeploymentFinished)
+            {
+                return false;
+            }
+            return true;
+        }
+
+        [HarmonyPrefix]
+        [HarmonyPatch("TransferUnitsWithPriorityFunction")]
+        private static bool TransferUnitsWithPriorityPrefix(Formation __instance)
+        {
+            if (__instance != null &&
                 KeepSplitFormationsTacticPatches.ShouldPreservePlayerFormations(__instance.Team) &&
                 Mission.Current != null &&
                 Mission.Current.IsDeploymentFinished)
