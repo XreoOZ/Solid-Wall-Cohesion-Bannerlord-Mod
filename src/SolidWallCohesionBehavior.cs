@@ -401,17 +401,12 @@ namespace SolidWallCohesion
                     continue;
                 }
 
-                // Saat FallBack atau mundur dalam ShieldWall: wajib jalan mundur sambil tetap menghadap musuh (tameng di depan)!
-                if (agent.CanBeAssignedForScriptedMovement() && TryKeepFacingEnemyWhileFallingBack(agent, form))
-                {
-                    continue;
-                }
-
                 // Jika formasi sedang diperintah Move / Follow / FallBack / Stop (bukan Charge/Advance),
                 // kecuali mode ShieldWallStayStill saat sedang berdiri diam menghadapi musuh dekat (< 3.5m)
                 bool isShieldWallHold = ShieldWallStayStill &&
                     form.ArrangementOrder.OrderEnum == ArrangementOrder.ArrangementOrderEnum.ShieldWall &&
                     !IsFormationCharging(form) &&
+                    !IsFormationFallingBack(form) &&
                     (!form.OrderPositionIsValid || form.QuerySystem.AverageAllyPosition.DistanceSquared(form.OrderPosition) <= 16.0f);
 
                 if (!IsFormationAdvancingOrCharging(form) && !isShieldWallHold)
@@ -495,8 +490,7 @@ namespace SolidWallCohesion
             }
 
             bool isFallBack = IsFormationFallingBack(form);
-            bool isShieldWall = form.ArrangementOrder.OrderEnum == ArrangementOrder.ArrangementOrderEnum.ShieldWall;
-            if (!isFallBack && !isShieldWall)
+            if (!isFallBack)
             {
                 return false;
             }
@@ -520,8 +514,8 @@ namespace SolidWallCohesion
                 return false;
             }
 
-            // Jika sedang perintah FallBack ATAU berjalan menjauhi musuh dalam ShieldWall (dot product negatif)
-            if (isFallBack || (toSlot.x * toEnemy.x + toSlot.y * toEnemy.y) < 0f)
+            // Jika sedang perintah FallBack, wajib jalan mundur menghadap musuh
+            if (isFallBack)
             {
                 toEnemy.Normalize();
                 float faceEnemyAngle = toEnemy.RotationInRadians;
@@ -700,10 +694,13 @@ namespace SolidWallCohesion
 
                     int localAllies = 1;
                     int localEnemies = 0;
+                    int supportZoneAllies = 1;
                     Vec2 pos = agent.Position.AsVec2;
+                    float frontlineSq = FrontlineRadius * FrontlineRadius;
+                    float supportZoneRadius = Math.Max(FrontlineRadius * 2.0f, 25.0f);
 
                     _nearbyBuffer.Clear();
-                    Mission.GetNearbyAgents(pos, FrontlineRadius, _nearbyBuffer);
+                    Mission.GetNearbyAgents(pos, supportZoneRadius, _nearbyBuffer);
 
                     for (int j = 0; j < _nearbyBuffer.Count; j++)
                     {
@@ -713,19 +710,29 @@ namespace SolidWallCohesion
                             CommonAIComponent otherAi = other.CommonAIComponent;
                             if (otherAi == null || (!otherAi.IsRetreating && !otherAi.IsPanicked))
                             {
+                                float dSq = pos.DistanceSquared(other.Position.AsVec2);
                                 if (other.Team == agent.Team)
                                 {
-                                    localAllies++;
+                                    supportZoneAllies++;
+                                    if (dSq <= frontlineSq)
+                                    {
+                                        localAllies++;
+                                    }
                                 }
                                 else if (other.Team != null && agent.Team != null && other.Team.Side != agent.Team.Side)
                                 {
-                                    localEnemies++;
+                                    if (dSq <= frontlineSq)
+                                    {
+                                        localEnemies++;
+                                    }
                                 }
                             }
                         }
                     }
 
-                    if (localEnemies >= FrontlineMinEnemies && localEnemies >= localAllies * FrontlineOutnumberRatio)
+                    if (localEnemies >= FrontlineMinEnemies &&
+                        localEnemies >= localAllies * FrontlineOutnumberRatio &&
+                        localEnemies >= supportZoneAllies * FrontlineOutnumberRatio)
                     {
                         CommonAIComponent ai = agent.CommonAIComponent;
                         if (ai != null)
@@ -834,11 +841,7 @@ namespace SolidWallCohesion
             }
 
             Formation bestForm = null;
-            int bestCount = currentFormation != null ? currentFormation.CountOfUnits : 0;
-            if (bestCount < 15)
-            {
-                bestCount = 15;
-            }
+            int bestCount = 10;
 
             for (int i = 0; i < formations.Count; i++)
             {
@@ -1240,7 +1243,6 @@ namespace SolidWallCohesion
                     if (agent.IsActive() && agent.IsAIControlled)
                     {
                         agent.SetScriptedFlags(Agent.AIScriptedFrameFlags.None);
-                        agent.ClearTargetFrame();
                         agent.DisableScriptedMovement();
                     }
                 }
