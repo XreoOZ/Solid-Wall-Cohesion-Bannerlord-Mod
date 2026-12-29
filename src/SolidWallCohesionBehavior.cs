@@ -32,7 +32,6 @@ namespace SolidWallCohesion
         private static bool EnableOverwhelmRout { get { return Cfg == null || Cfg.EnableOverwhelmRout; } }
         private static bool EnableCombatSpacing { get { return Cfg == null || Cfg.EnableCombatSpacing; } }
         private static bool ShowMoraleBar { get { return Cfg == null || Cfg.ShowMoraleBar; } }
-        private static bool ShowQuickSplitPanel { get { return Cfg == null || Cfg.ShowQuickSplitPanel; } }
 
         private static float CloseCohesionRadius { get { return Cfg != null ? Cfg.CloseCohesionRadius : 3.0f; } }
         private static float GangRadius { get { return Cfg != null ? Cfg.GangRadius : 5.0f; } }
@@ -65,11 +64,6 @@ namespace SolidWallCohesion
         private float _enemyAvgMorale = 100f;
         private int _allyWaveringCount;
         private int _enemyWaveringCount;
-
-        private int _splitFromSlot = 1;
-        private int _splitToSlot = 2;
-        private int _splitAmount = 60;
-        private string _splitStatus = "";
 
         private readonly MBList<Agent> _nearbyBuffer = new MBList<Agent>();
         private readonly HashSet<int> _scriptedAgents = new HashSet<int>();
@@ -122,7 +116,7 @@ namespace SolidWallCohesion
         {
             base.OnMissionTick(dt);
 
-            if (Mission == null || !EnableMod)
+            if (Mission == null || Mission.Mode != MissionMode.Battle || !Mission.IsDeploymentFinished || !EnableMod)
             {
                 return;
             }
@@ -130,16 +124,6 @@ namespace SolidWallCohesion
             bool isField = Mission.IsFieldBattle;
             bool isSiege = Mission.IsSiegeBattle;
             if (!isField && !isSiege)
-            {
-                return;
-            }
-
-            if (ShowQuickSplitPanel && (Mission.Mode == MissionMode.Deployment || Mission.Mode == MissionMode.Battle))
-            {
-                DrawQuickSplitPanel();
-            }
-
-            if (Mission.Mode != MissionMode.Battle || !Mission.IsDeploymentFinished)
             {
                 return;
             }
@@ -297,30 +281,24 @@ namespace SolidWallCohesion
                 }
 
                 // 2. Regroup Logic:
-                // - Saat Loose/Scatter: jangan ditarik ke tengah (biar bisa spread out rapi).
-                // - Saat Charge: berani maju kalau 1v1/imbang di 5m; jika kalah 1v2 (outnumberedInGang) -> mundur cari cluster utama regimen.
-                // - Saat non-Charge (ShieldWall/Line/Square): hanya tarik unit yang benar-benar nyasar jauh di luar lebar formasi atau terisolasi.
+                // - Saat non-Charge (ShieldWall/Line/Move): JANGAN bajak gerakan dengan SetScriptedPosition (biar engine Formation menggerakkan ke slot masing-masing tanpa stuck!).
+                // - Hanya saat Charge & kalah jumlah (1v2 di 5m): tarik mundur ke slot formasi atau cluster utama regimen.
                 bool shouldRegroup = false;
-                if (!isLooseOrScatter)
+                if (!isLooseOrScatter && isCharging)
                 {
-                    if (isCharging)
-                    {
-                        shouldRegroup = outnumberedInGang || (farFromRegiment && gangEnemies == 0);
-                    }
-                    else
-                    {
-                        shouldRegroup = farFromRegiment || isolatedFromWall;
-                    }
+                    shouldRegroup = outnumberedInGang || (farFromRegiment && gangEnemies == 0);
                 }
 
-                if (shouldRegroup && hasValidAnchor && EnableRegroupPullBack)
+                if (shouldRegroup && EnableRegroupPullBack)
                 {
                     if (agent.CanBeAssignedForScriptedMovement())
                     {
-                        WorldPosition anchorPos = anchorAgent.GetWorldPosition();
-                        if (IsValidNavPos(anchorPos))
+                        WorldPosition targetPos = formation.OrderPositionIsValid
+                            ? formation.GetOrderPositionOfUnit(agent)
+                            : (hasValidAnchor ? anchorAgent.GetWorldPosition() : WorldPosition.Invalid);
+                        if (IsValidNavPos(targetPos))
                         {
-                            agent.SetScriptedPosition(ref anchorPos, false, Agent.AIScriptedFrameFlags.None);
+                            agent.SetScriptedPosition(ref targetPos, false, Agent.AIScriptedFrameFlags.NoAttack);
                             _scriptedAgents.Add(agent.Index);
                             _regroupingAgents.Add(agent.Index);
                         }
@@ -328,15 +306,14 @@ namespace SolidWallCohesion
                 }
                 else
                 {
-                    _regroupingAgents.Remove(agent.Index);
-                    // Lepas kontrol jika sudah kembali dekat regimen atau kembali seimbang atau mode Loose/Scatter
-                    // (Kecuali jika sedang ditahan oleh Combat Spacing)
-                    if (isLooseOrScatter || !hasValidAnchor || distToRegiment <= RejoinRegimentDist || (!isCharging && !isolatedFromWall && !farFromRegiment) || (isCharging && !outnumberedInGang))
+                    if (_regroupingAgents.Contains(agent.Index))
                     {
-                        if (!EnableCombatSpacing || isLooseOrScatter)
-                        {
-                            ReleaseScriptedIfNeeded(agent);
-                        }
+                        _regroupingAgents.Remove(agent.Index);
+                        ReleaseScriptedIfNeeded(agent);
+                    }
+                    else if (isLooseOrScatter || !EnableCombatSpacing)
+                    {
+                        ReleaseScriptedIfNeeded(agent);
                     }
                 }
             }
@@ -345,66 +322,6 @@ namespace SolidWallCohesion
             _allyWaveringCount = allyWavering;
             _enemyAvgMorale = enemyTotal > 0 ? (enemySum / enemyTotal) : 0f;
             _enemyWaveringCount = enemyWavering;
-        }
-
-        private void DrawQuickSplitPanel()
-        {
-            try
-            {
-                Team playerTeam = Mission.PlayerTeam;
-                if (playerTeam == null || !playerTeam.IsValid)
-                {
-                    return;
-                }
-
-                Imgui.BeginMainThreadScope();
-                Imgui.Begin("Quick Regiment Split (No Slider)");
-                Imgui.InputInt("From Slot (1-8)", ref _splitFromSlot);
-                Imgui.InputInt("To Slot (1-8)", ref _splitToSlot);
-                Imgui.InputInt("Troop Count", ref _splitAmount);
-
-                if (_splitFromSlot < 1) _splitFromSlot = 1;
-                if (_splitFromSlot > 8) _splitFromSlot = 8;
-                if (_splitToSlot < 1) _splitToSlot = 1;
-                if (_splitToSlot > 8) _splitToSlot = 8;
-                if (_splitAmount < 1) _splitAmount = 1;
-
-                if (Imgui.Button("Transfer Troops"))
-                {
-                    ExecuteQuickSplit(playerTeam, _splitFromSlot - 1, _splitToSlot - 1, _splitAmount);
-                }
-
-                if (!string.IsNullOrEmpty(_splitStatus))
-                {
-                    Imgui.Text(_splitStatus);
-                }
-                Imgui.End();
-                Imgui.EndMainThreadScope();
-            }
-            catch
-            {
-            }
-        }
-
-        private void ExecuteQuickSplit(Team playerTeam, int fromIdx, int toIdx, int amount)
-        {
-            if (fromIdx == toIdx)
-            {
-                _splitStatus = "From and To slots must differ.";
-                return;
-            }
-
-            Formation fromForm = playerTeam.GetFormation((FormationClass)fromIdx);
-            Formation toForm = playerTeam.GetFormation((FormationClass)toIdx);
-            if (fromForm == null || toForm == null || fromForm.CountOfUnits <= 0)
-            {
-                _splitStatus = "Source regiment is empty.";
-                return;
-            }
-
-            int actual = Math.Min(amount, fromForm.CountOfUnits);
-            fromForm.TransferUnitsAux(toForm, actual, true, true);
-            _splitStatus = string.Format("Moved {0} troops: [{1}] -> [{2}]", actual, fromIdx + 1, toIdx + 1);
         }
 
         private void DrawMoraleBarHud()

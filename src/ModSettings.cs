@@ -34,7 +34,6 @@ namespace SolidWallCohesion
         private bool _keepSplitRegimentsOnDelegate = true;
         private bool _enableCombatSpacing = true;
         private bool _showMoraleBar = true;
-        private bool _showQuickSplitPanel = true;
 
         private float _closeCohesionRadius = 3.0f;
         private float _gangRadius = 5.0f;
@@ -116,14 +115,6 @@ namespace SolidWallCohesion
         {
             get { return _showMoraleBar; }
             set { if (_showMoraleBar != value) { _showMoraleBar = value; OnPropertyChanged(); } }
-        }
-
-        [SettingPropertyBool("Show Quick Split Input Panel", HintText = "Shows a numeric input window in Deployment/Battle to transfer exact troop counts between regiments without using the slippery vanilla slider.", Order = 8, RequireRestart = false)]
-        [SettingPropertyGroup("1. General", GroupOrder = 0)]
-        public bool ShowQuickSplitPanel
-        {
-            get { return _showQuickSplitPanel; }
-            set { if (_showQuickSplitPanel != value) { _showQuickSplitPanel = value; OnPropertyChanged(); } }
         }
 
         [SettingPropertyFloatingInteger("Close Cohesion Radius (m)", 1.5f, 6.0f, "0.0 'm'", HintText = "Shoulder-to-shoulder distance to nearest ally.", Order = 0, RequireRestart = false)]
