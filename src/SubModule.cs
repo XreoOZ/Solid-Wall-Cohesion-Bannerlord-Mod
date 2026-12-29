@@ -173,7 +173,6 @@ namespace SolidWallCohesion
             }
 
             if (__instance == null ||
-                !__instance.IsAIControlled ||
                 __instance.CountOfUnits < 10 ||
                 __instance.QuerySystem == null ||
                 !__instance.QuerySystem.IsInfantryFormation ||
@@ -183,14 +182,17 @@ namespace SolidWallCohesion
                 return;
             }
 
-            if (value.OrderEnum == MovementOrder.MovementOrderEnum.Charge ||
-                value.OrderEnum == MovementOrder.MovementOrderEnum.ChargeToTarget)
-            {
-                value = MovementOrder.MovementOrderAdvance;
-            }
-            else if (value.OrderEnum == MovementOrder.MovementOrderEnum.FallBack)
+            if (value.OrderEnum == MovementOrder.MovementOrderEnum.FallBack)
             {
                 __instance.SetFacingOrder(FacingOrder.FacingOrderLookAtEnemy);
+                return;
+            }
+
+            if (__instance.IsAIControlled &&
+                (value.OrderEnum == MovementOrder.MovementOrderEnum.Charge ||
+                 value.OrderEnum == MovementOrder.MovementOrderEnum.ChargeToTarget))
+            {
+                value = MovementOrder.MovementOrderAdvance;
             }
         }
     }

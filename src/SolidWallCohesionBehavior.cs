@@ -28,7 +28,7 @@ namespace SolidWallCohesion
         private static bool EnableMod { get { return Cfg == null || Cfg.EnableMod; } }
         private static bool EnableRegroupPullBack { get { return Cfg == null || Cfg.EnableRegroupPullBack; } }
         private static bool EnableWidthMatching { get { return Cfg != null && Cfg.EnableWidthMatching; } }
-        private static bool EnableAIAutoShieldWall { get { return Cfg != null && Cfg.EnableAIAutoShieldWall; } }
+        private static bool EnableAIAutoShieldWall { get { return Cfg == null || Cfg.EnableAIAutoShieldWall; } }
         private static bool EnableOverwhelmRout { get { return Cfg == null || Cfg.EnableOverwhelmRout; } }
         private static bool EnableCombatSpacing { get { return Cfg == null || Cfg.EnableCombatSpacing; } }
         private static bool ShowMoraleBar { get { return Cfg == null || Cfg.ShowMoraleBar; } }
@@ -172,7 +172,7 @@ namespace SolidWallCohesion
                 if (_widthSyncTimer >= WidthSyncInterval)
                 {
                     _widthSyncTimer = 0f;
-                    if (isField && EnableWidthMatching)
+                    if (isField && (EnableWidthMatching || EnableAIAutoShieldWall))
                     {
                         UpdateFormationWidthMatching();
                     }
@@ -277,20 +277,31 @@ namespace SolidWallCohesion
                     continue;
                 }
 
-                // 2. Strict 1-Regiment Discipline (Anti-Bait):
-                // - Mode Non-Charge (Move / ShieldWall / Line / Advance): HARAM keluar barisan!
-                //   Jika prajurit keluar > 2.5m dari slot formasinya atau terisolasi, matikan auto-target sementara & reset targetnya agar tidak terpancing keluar barisan.
-                // - Mode Charge: kembalikan auto-target penuh (mini-gang diizinkan).
+                // 2. Strict 1-Regiment Discipline (HARAM KELUAR BARISAN / NGEJAR KECUALI CHARGE):
+                // - Mode Non-Charge (Move / ShieldWall / Line / Advance):
+                //   Jika prajurit keluar > 1.5m dari slot formasinya, terisolasi, ATAU targetnya > 2.8m jauhnya,
+                //   langsung matikan auto-target & reset targetnya agar tetap baris rapi & tidak ada yang ngejar.
+                // - Mode Charge: auto-target penuh (bebas ngejar).
                 bool holdFormationLine = false;
+                bool targetTooFar = false;
                 if (!isLooseOrScatter && !isCharging && EnableRegroupPullBack)
                 {
                     bool driftedFromSlot = false;
                     if (formation.OrderPositionIsValid)
                     {
                         WorldPosition slotPos = formation.GetOrderPositionOfUnit(agent);
-                        if (slotPos.IsValid && agent.Position.AsVec2.DistanceSquared(slotPos.AsVec2) > 4.0f)
+                        if (slotPos.IsValid && agent.Position.AsVec2.DistanceSquared(slotPos.AsVec2) > 2.25f)
                         {
                             driftedFromSlot = true;
+                        }
+                    }
+
+                    Agent currentTarget = agent.GetTargetAgent();
+                    if (currentTarget != null && currentTarget.IsActive())
+                    {
+                        if (agent.Position.AsVec2.DistanceSquared(currentTarget.Position.AsVec2) > 7.84f)
+                        {
+                            targetTooFar = true;
                         }
                     }
 
@@ -309,10 +320,17 @@ namespace SolidWallCohesion
                         agent.InvalidateTargetAgent();
                     }
                 }
-                else if (_targetDisabledAgents.Contains(agent.Index))
+                else
                 {
-                    _targetDisabledAgents.Remove(agent.Index);
-                    agent.SetAutomaticTargetSelection(true);
+                    if (targetTooFar && agent.GetTargetAgent() != null)
+                    {
+                        agent.InvalidateTargetAgent();
+                    }
+                    if (_targetDisabledAgents.Contains(agent.Index))
+                    {
+                        _targetDisabledAgents.Remove(agent.Index);
+                        agent.SetAutomaticTargetSelection(true);
+                    }
                 }
 
                 if (_regroupingAgents.Contains(agent.Index))
@@ -379,6 +397,12 @@ namespace SolidWallCohesion
 
                 Formation form = agent.Formation;
                 if (IsLooseOrScatter(form) || _regroupingAgents.Contains(agent.Index))
+                {
+                    continue;
+                }
+
+                // Saat FallBack atau mundur dalam ShieldWall: wajib jalan mundur sambil tetap menghadap musuh (tameng di depan)!
+                if (agent.CanBeAssignedForScriptedMovement() && TryKeepFacingEnemyWhileFallingBack(agent, form))
                 {
                     continue;
                 }
@@ -461,6 +485,52 @@ namespace SolidWallCohesion
                     _scriptedAgents.Add(agent.Index);
                 }
             }
+        }
+
+        private bool TryKeepFacingEnemyWhileFallingBack(Agent agent, Formation form)
+        {
+            if (form == null || form.QuerySystem == null || !form.OrderPositionIsValid)
+            {
+                return false;
+            }
+
+            bool isFallBack = IsFormationFallingBack(form);
+            bool isShieldWall = form.ArrangementOrder.OrderEnum == ArrangementOrder.ArrangementOrderEnum.ShieldWall;
+            if (!isFallBack && !isShieldWall)
+            {
+                return false;
+            }
+
+            Vec2 pos = agent.Position.AsVec2;
+            Vec2 toEnemy = form.QuerySystem.WeightedAverageEnemyPosition - pos;
+            if (toEnemy.LengthSquared < 4.0f)
+            {
+                return false;
+            }
+
+            WorldPosition slotPos = form.GetOrderPositionOfUnit(agent);
+            if (!IsValidNavPos(slotPos))
+            {
+                return false;
+            }
+
+            Vec2 toSlot = slotPos.AsVec2 - pos;
+            if (toSlot.LengthSquared < 0.25f)
+            {
+                return false;
+            }
+
+            // Jika sedang perintah FallBack ATAU berjalan menjauhi musuh dalam ShieldWall (dot product negatif)
+            if (isFallBack || (toSlot.x * toEnemy.x + toSlot.y * toEnemy.y) < 0f)
+            {
+                toEnemy.Normalize();
+                float faceEnemyAngle = toEnemy.RotationInRadians;
+                agent.SetScriptedPositionAndDirection(ref slotPos, faceEnemyAngle, false, Agent.AIScriptedFrameFlags.DoNotRun);
+                _scriptedAgents.Add(agent.Index);
+                return true;
+            }
+
+            return false;
         }
 
         private void ComputeFormationMainClusters()
@@ -857,6 +927,11 @@ namespace SolidWallCohesion
                         }
                     }
 
+                    if (!EnableWidthMatching)
+                    {
+                        continue;
+                    }
+
                     // Jika pasukan kita jauh lebih banyak (>110% lawan), jangan dikecilkan lebarnya (pertahankan keunggulan lebar/flanking!)
                     if (form.CountOfUnits > opposingCount * 1.10f && form.Width >= opposingInfantryWidth)
                     {
@@ -1067,6 +1142,21 @@ namespace SolidWallCohesion
             var arr = formation.ArrangementOrder.OrderEnum;
             return arr == ArrangementOrder.ArrangementOrderEnum.Loose ||
                    arr == ArrangementOrder.ArrangementOrderEnum.Scatter;
+        }
+
+        private bool IsFormationFallingBack(Formation formation)
+        {
+            if (formation == null || MovementOrderField == null)
+            {
+                return false;
+            }
+            object val = MovementOrderField.GetValue(formation);
+            if (!(val is MovementOrder))
+            {
+                return false;
+            }
+            MovementOrder order = (MovementOrder)val;
+            return order.OrderEnum == MovementOrder.MovementOrderEnum.FallBack;
         }
 
         private bool IsFormationAdvancingOrCharging(Formation formation)

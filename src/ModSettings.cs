@@ -29,7 +29,7 @@ namespace SolidWallCohesion
         private bool _enableMod = true;
         private bool _enableRegroupPullBack = true;
         private bool _enableWidthMatching = false;
-        private bool _enableAIAutoShieldWall = false;
+        private bool _enableAIAutoShieldWall = true;
         private bool _enableOverwhelmRout = true;
         private bool _keepSplitRegimentsOnDelegate = true;
         private bool _enableCombatSpacing = true;
