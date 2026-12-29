@@ -35,6 +35,7 @@ namespace SolidWallCohesion
         private bool _enableCombatSpacing = true;
         private bool _showMoraleBar = true;
         private bool _shieldWallStayStill = true;
+        private bool _aiInfantryAdvanceInsteadOfCharge = true;
 
         private float _closeCohesionRadius = 3.0f;
         private float _gangRadius = 5.0f;
@@ -124,6 +125,14 @@ namespace SolidWallCohesion
         {
             get { return _shieldWallStayStill; }
             set { if (_shieldWallStayStill != value) { _shieldWallStayStill = value; OnPropertyChanged(); } }
+        }
+
+        [SettingPropertyBool("AI Infantry: Advance Instead of Charge", HintText = "Prevents AI commanders from breaking infantry formations into chaotic Charge, forcing them to advance and fight in disciplined formation like the player.", Order = 9, RequireRestart = false)]
+        [SettingPropertyGroup("1. General", GroupOrder = 0)]
+        public bool AIInfantryAdvanceInsteadOfCharge
+        {
+            get { return _aiInfantryAdvanceInsteadOfCharge; }
+            set { if (_aiInfantryAdvanceInsteadOfCharge != value) { _aiInfantryAdvanceInsteadOfCharge = value; OnPropertyChanged(); } }
         }
 
         [SettingPropertyFloatingInteger("Close Cohesion Radius (m)", 1.5f, 6.0f, "0.0 'm'", HintText = "Shoulder-to-shoulder distance to nearest ally.", Order = 0, RequireRestart = false)]

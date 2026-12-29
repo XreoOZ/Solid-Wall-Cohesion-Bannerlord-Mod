@@ -288,7 +288,7 @@ namespace SolidWallCohesion
                     if (formation.OrderPositionIsValid)
                     {
                         WorldPosition slotPos = formation.GetOrderPositionOfUnit(agent);
-                        if (slotPos.IsValid && agent.Position.AsVec2.DistanceSquared(slotPos.AsVec2) > 6.25f)
+                        if (slotPos.IsValid && agent.Position.AsVec2.DistanceSquared(slotPos.AsVec2) > 4.0f)
                         {
                             driftedFromSlot = true;
                         }
@@ -669,7 +669,7 @@ namespace SolidWallCohesion
 
                             if (fallbackRegiment != null && fallbackAnchor != null && fallbackAnchor.IsActive())
                             {
-                                // Mundur teratur & gabung ke regimen infanteri lain yang masih bertahan
+                                // Mundur teratur sambil tetap menghadap musuh & gabung ke regimen infanteri lain yang masih bertahan
                                 ai.Morale = Math.Max(WaveringMoraleFloor, ai.Morale - OverwhelmMoraleShock * 0.5f);
                                 agent.Formation = fallbackRegiment;
                                 if (agent.CanBeAssignedForScriptedMovement())
@@ -677,8 +677,17 @@ namespace SolidWallCohesion
                                     WorldPosition targetPos = fallbackAnchor.GetWorldPosition();
                                     if (IsValidNavPos(targetPos))
                                     {
-                                        agent.SetScriptedPosition(ref targetPos, false, Agent.AIScriptedFrameFlags.None);
+                                        Vec2 toEnemy = (fallbackRegiment.QuerySystem != null)
+                                            ? (fallbackRegiment.QuerySystem.WeightedAverageEnemyPosition - agent.Position.AsVec2)
+                                            : new Vec2(agent.LookDirection.x, agent.LookDirection.y);
+                                        if (toEnemy.LengthSquared < 0.001f)
+                                        {
+                                            toEnemy = new Vec2(agent.LookDirection.x, agent.LookDirection.y);
+                                        }
+                                        toEnemy.Normalize();
+                                        agent.SetScriptedPositionAndDirection(ref targetPos, toEnemy.RotationInRadians, false, Agent.AIScriptedFrameFlags.DoNotRun);
                                         _scriptedAgents.Add(agent.Index);
+                                        _regroupingAgents.Add(agent.Index);
                                     }
                                 }
                             }

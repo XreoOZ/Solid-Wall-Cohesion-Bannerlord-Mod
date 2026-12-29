@@ -159,6 +159,42 @@ namespace SolidWallCohesion
         }
     }
 
+    [HarmonyPatch(typeof(Formation))]
+    internal static class PreventAIChaoticChargePatch
+    {
+        [HarmonyPrefix]
+        [HarmonyPatch("SetMovementOrder")]
+        private static void SetMovementOrderPrefix(Formation __instance, ref MovementOrder value)
+        {
+            var cfg = ModSettings.Instance;
+            if (cfg != null && (!cfg.EnableMod || !cfg.AIInfantryAdvanceInsteadOfCharge))
+            {
+                return;
+            }
+
+            if (__instance == null ||
+                !__instance.IsAIControlled ||
+                __instance.CountOfUnits < 10 ||
+                __instance.QuerySystem == null ||
+                !__instance.QuerySystem.IsInfantryFormation ||
+                Mission.Current == null ||
+                !Mission.Current.IsFieldBattle)
+            {
+                return;
+            }
+
+            if (value.OrderEnum == MovementOrder.MovementOrderEnum.Charge ||
+                value.OrderEnum == MovementOrder.MovementOrderEnum.ChargeToTarget)
+            {
+                value = MovementOrder.MovementOrderAdvance;
+            }
+            else if (value.OrderEnum == MovementOrder.MovementOrderEnum.FallBack)
+            {
+                __instance.SetFacingOrder(FacingOrder.FacingOrderLookAtEnemy);
+            }
+        }
+    }
+
     [HarmonyPatch(typeof(OrderOfBattleFormationClassVM))]
     internal static class OrderOfBattleNumericInputPatch
     {
