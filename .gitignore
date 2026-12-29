@@ -1,0 +1,5 @@
+*.log
+last_step.txt
+.vs/
+obj/
+*.user
