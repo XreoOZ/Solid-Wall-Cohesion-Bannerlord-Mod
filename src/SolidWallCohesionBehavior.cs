@@ -27,7 +27,10 @@ namespace SolidWallCohesion
         private static bool EnableMod { get { return Cfg == null || Cfg.EnableMod; } }
         private static bool EnableRegroupPullBack { get { return Cfg == null || Cfg.EnableRegroupPullBack; } }
         private static bool EnableWidthMatching { get { return Cfg == null || Cfg.EnableWidthMatching; } }
+        private static bool EnableAIAutoShieldWall { get { return Cfg == null || Cfg.EnableAIAutoShieldWall; } }
         private static bool EnableOverwhelmRout { get { return Cfg == null || Cfg.EnableOverwhelmRout; } }
+        private static bool EnableCombatSpacing { get { return Cfg == null || Cfg.EnableCombatSpacing; } }
+        private static bool ShowMoraleBar { get { return Cfg == null || Cfg.ShowMoraleBar; } }
 
         private static float CloseCohesionRadius { get { return Cfg != null ? Cfg.CloseCohesionRadius : 3.0f; } }
         private static float GangRadius { get { return Cfg != null ? Cfg.GangRadius : 5.0f; } }
@@ -41,7 +44,8 @@ namespace SolidWallCohesion
         private static int FrontlineMinEnemies { get { return Cfg != null ? Cfg.FrontlineMinEnemies : 12; } }
         private static int GlobalRoutMaxAllies { get { return Cfg != null ? Cfg.GlobalRoutMaxAllies : 15; } }
         private static int GlobalRoutRatio { get { return Cfg != null ? Cfg.GlobalRoutRatio : 4; } }
-        private static float WidthMatchDepthFactor { get { return Cfg != null ? Cfg.WidthMatchDepthFactor : 0.70f; } }
+        private static float WidthMatchDepthFactor { get { return Cfg != null ? Cfg.WidthMatchDepthFactor : 0.40f; } }
+        private static float MinCombatSpacing { get { return Cfg != null ? Cfg.MinCombatSpacing : 1.2f; } }
 
         private static readonly FieldInfo MovementOrderField =
             typeof(Formation).GetField("_movementOrder", BindingFlags.Instance | BindingFlags.NonPublic);
@@ -51,6 +55,11 @@ namespace SolidWallCohesion
         private float _oddsTimer;
         private float _widthSyncTimer;
         private bool _hasLoggedError;
+
+        private float _allyAvgMorale = 100f;
+        private float _enemyAvgMorale = 100f;
+        private int _allyWaveringCount;
+        private int _enemyWaveringCount;
 
         private readonly MBList<Agent> _nearbyBuffer = new MBList<Agent>();
         private readonly HashSet<int> _scriptedAgents = new HashSet<int>();
@@ -140,6 +149,11 @@ namespace SolidWallCohesion
                         UpdateFormationWidthMatching();
                     }
                 }
+
+                if (ShowMoraleBar)
+                {
+                    DrawMoraleBarHud();
+                }
             }
             catch (Exception ex)
             {
@@ -156,6 +170,13 @@ namespace SolidWallCohesion
             }
 
             ComputeFormationMainClusters();
+
+            float allySum = 0f;
+            int allyTotal = 0;
+            int allyWavering = 0;
+            float enemySum = 0f;
+            int enemyTotal = 0;
+            int enemyWavering = 0;
 
             for (int i = 0; i < agents.Count; i++)
             {
@@ -209,6 +230,26 @@ namespace SolidWallCohesion
                             ai.Morale = Math.Max(WaveringMoraleFloor, ai.Morale - WaveringMoraleStep);
                         }
                     }
+
+                    bool isPlayerSide = agent.Team != null && (agent.Team.IsPlayerTeam || agent.Team.IsPlayerAlly);
+                    if (isPlayerSide)
+                    {
+                        allySum += ai.Morale;
+                        allyTotal++;
+                        if (ai.Morale <= WaveringMoraleFloor + 5f)
+                        {
+                            allyWavering++;
+                        }
+                    }
+                    else
+                    {
+                        enemySum += ai.Morale;
+                        enemyTotal++;
+                        if (ai.Morale <= WaveringMoraleFloor + 5f)
+                        {
+                            enemyWavering++;
+                        }
+                    }
                 }
 
                 if (!isField)
@@ -245,6 +286,10 @@ namespace SolidWallCohesion
                         }
                     }
                 }
+                else if (EnableCombatSpacing && !isLooseOrScatter && TryApplyCombatSpacing(agent))
+                {
+                    // Jaga jarak ~1.2m dari musuh sambil tetap menghadap ke depan
+                }
                 else
                 {
                     // Lepas kontrol jika sudah kembali dekat regimen atau kembali seimbang atau mode Loose/Scatter
@@ -254,6 +299,85 @@ namespace SolidWallCohesion
                     }
                 }
             }
+
+            _allyAvgMorale = allyTotal > 0 ? (allySum / allyTotal) : 0f;
+            _allyWaveringCount = allyWavering;
+            _enemyAvgMorale = enemyTotal > 0 ? (enemySum / enemyTotal) : 0f;
+            _enemyWaveringCount = enemyWavering;
+        }
+
+        private void DrawMoraleBarHud()
+        {
+            try
+            {
+                Imgui.BeginMainThreadScope();
+                Imgui.Begin("Infantry Morale (SolidWall)");
+                float allyNorm = Math.Max(0f, Math.Min(1f, _allyAvgMorale / 100f));
+                float enemyNorm = Math.Max(0f, Math.Min(1f, _enemyAvgMorale / 100f));
+                Imgui.Text(string.Format("Allies: {0:F0}% | Wavering: {1}", _allyAvgMorale, _allyWaveringCount));
+                Imgui.ProgressBar(allyNorm);
+                Imgui.Text(string.Format("Enemies: {0:F0}% | Wavering: {1}", _enemyAvgMorale, _enemyWaveringCount));
+                Imgui.ProgressBar(enemyNorm);
+                Imgui.End();
+                Imgui.EndMainThreadScope();
+            }
+            catch
+            {
+            }
+        }
+
+        private bool TryApplyCombatSpacing(Agent agent)
+        {
+            if (Mission == null || Mission.Scene == null || !agent.CanBeAssignedForScriptedMovement())
+            {
+                return false;
+            }
+
+            float minDist = MinCombatSpacing;
+            Vec2 pos = agent.Position.AsVec2;
+
+            _nearbyBuffer.Clear();
+            Mission.GetNearbyEnemyAgents(pos, minDist, agent.Team, _nearbyBuffer);
+
+            Agent closestEnemy = null;
+            float bestDistSq = minDist * minDist;
+            for (int i = 0; i < _nearbyBuffer.Count; i++)
+            {
+                Agent enemy = _nearbyBuffer[i];
+                if (enemy != null && enemy.IsActive() && enemy.IsHuman)
+                {
+                    float dSq = pos.DistanceSquared(enemy.Position.AsVec2);
+                    if (dSq < bestDistSq)
+                    {
+                        bestDistSq = dSq;
+                        closestEnemy = enemy;
+                    }
+                }
+            }
+
+            if (closestEnemy == null)
+            {
+                return false;
+            }
+
+            Vec2 away = pos - closestEnemy.Position.AsVec2;
+            if (away.LengthSquared < 0.001f)
+            {
+                away = new Vec2(-agent.LookDirection.x, -agent.LookDirection.y);
+            }
+            away.Normalize();
+
+            Vec2 stepBack2D = pos + away * 0.7f;
+            WorldPosition backPos = new WorldPosition(Mission.Scene, new Vec3(stepBack2D.x, stepBack2D.y, agent.Position.z));
+            if (!IsValidNavPos(backPos))
+            {
+                return false;
+            }
+
+            float faceAngle = (-away).RotationInRadians;
+            agent.SetScriptedPositionAndDirection(ref backPos, faceAngle, false, Agent.AIScriptedFrameFlags.DoNotRun);
+            _scriptedAgents.Add(agent.Index);
+            return true;
         }
 
         private void ComputeFormationMainClusters()
@@ -453,17 +577,43 @@ namespace SolidWallCohesion
                         CommonAIComponent ai = agent.CommonAIComponent;
                         if (ai != null)
                         {
-                            ai.Morale = Math.Max(0f, ai.Morale - OverwhelmMoraleShock);
-                            if (ai.Morale <= 0f)
+                            Formation fallbackRegiment = FindHealthyAllyInfantryFormation(agent, agent.Formation);
+                            Agent fallbackAnchor = null;
+                            if (fallbackRegiment != null)
                             {
-                                ReleaseScriptedIfNeeded(agent);
-                                if (ai.CanPanic())
+                                _formationAnchors.TryGetValue(fallbackRegiment, out fallbackAnchor);
+                            }
+
+                            if (fallbackRegiment != null && fallbackAnchor != null && fallbackAnchor.IsActive())
+                            {
+                                // Mundur teratur & gabung ke regimen infanteri lain yang masih bertahan
+                                ai.Morale = Math.Max(WaveringMoraleFloor, ai.Morale - OverwhelmMoraleShock * 0.5f);
+                                agent.Formation = fallbackRegiment;
+                                if (agent.CanBeAssignedForScriptedMovement())
                                 {
-                                    ai.Panic();
+                                    WorldPosition targetPos = fallbackAnchor.GetWorldPosition();
+                                    if (IsValidNavPos(targetPos))
+                                    {
+                                        agent.SetScriptedPosition(ref targetPos, false, Agent.AIScriptedFrameFlags.None);
+                                        _scriptedAgents.Add(agent.Index);
+                                    }
                                 }
-                                else
+                            }
+                            else
+                            {
+                                // Tidak ada regimen lain untuk dituju -> baru full rout
+                                ai.Morale = Math.Max(0f, ai.Morale - OverwhelmMoraleShock);
+                                if (ai.Morale <= 0f)
                                 {
-                                    ai.Retreat(false);
+                                    ReleaseScriptedIfNeeded(agent);
+                                    if (ai.CanPanic())
+                                    {
+                                        ai.Panic();
+                                    }
+                                    else
+                                    {
+                                        ai.Retreat(false);
+                                    }
                                 }
                             }
                         }
@@ -508,6 +658,44 @@ namespace SolidWallCohesion
             }
         }
 
+        private Formation FindHealthyAllyInfantryFormation(Agent agent, Formation currentFormation)
+        {
+            if (agent == null || agent.Team == null || !agent.Team.IsValid)
+            {
+                return null;
+            }
+
+            var formations = agent.Team.FormationsIncludingEmpty;
+            if (formations == null)
+            {
+                return null;
+            }
+
+            Formation bestForm = null;
+            int bestCount = currentFormation != null ? currentFormation.CountOfUnits : 0;
+            if (bestCount < 15)
+            {
+                bestCount = 15;
+            }
+
+            for (int i = 0; i < formations.Count; i++)
+            {
+                Formation f = formations[i];
+                if (f != null &&
+                    f != currentFormation &&
+                    f.CountOfUnits > bestCount &&
+                    f.QuerySystem != null &&
+                    f.QuerySystem.IsInfantryFormation &&
+                    _formationAnchors.ContainsKey(f))
+                {
+                    bestCount = f.CountOfUnits;
+                    bestForm = f;
+                }
+            }
+
+            return bestForm;
+        }
+
         private void UpdateFormationWidthMatching()
         {
             var teams = Mission.Teams;
@@ -524,7 +712,8 @@ namespace SolidWallCohesion
                     continue;
                 }
 
-                float opposingInfantryWidth = GetLargestOpposingInfantryWidth(team.Side);
+                int opposingCount;
+                float opposingInfantryWidth = GetLargestOpposingInfantryWidth(team.Side, out opposingCount);
                 if (opposingInfantryWidth <= 0f)
                 {
                     continue;
@@ -544,6 +733,22 @@ namespace SolidWallCohesion
                         form.CountOfUnits < 10 ||
                         form.QuerySystem == null ||
                         !form.QuerySystem.IsInfantryFormation)
+                    {
+                        continue;
+                    }
+
+                    if (EnableAIAutoShieldWall)
+                    {
+                        var arr = form.ArrangementOrder.OrderEnum;
+                        if (arr == ArrangementOrder.ArrangementOrderEnum.Line ||
+                            arr == ArrangementOrder.ArrangementOrderEnum.Loose)
+                        {
+                            form.SetArrangementOrder(ArrangementOrder.ArrangementOrderShieldWall);
+                        }
+                    }
+
+                    // Hanya samakan lebar jika jumlah pasukan tidak jomplang parah (minimal 55% dari lawan)
+                    if (form.CountOfUnits < opposingCount * 0.55f)
                     {
                         continue;
                     }
@@ -568,11 +773,11 @@ namespace SolidWallCohesion
             }
         }
 
-        private float GetLargestOpposingInfantryWidth(BattleSideEnum mySide)
+        private float GetLargestOpposingInfantryWidth(BattleSideEnum mySide, out int bestCount)
         {
             var teams = Mission.Teams;
             float bestWidth = 0f;
-            int bestCount = 0;
+            bestCount = 0;
 
             for (int t = 0; t < teams.Count; t++)
             {

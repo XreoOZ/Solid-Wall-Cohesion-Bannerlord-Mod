@@ -29,8 +29,11 @@ namespace SolidWallCohesion
         private bool _enableMod = true;
         private bool _enableRegroupPullBack = true;
         private bool _enableWidthMatching = true;
+        private bool _enableAIAutoShieldWall = true;
         private bool _enableOverwhelmRout = true;
         private bool _keepSplitRegimentsOnDelegate = true;
+        private bool _enableCombatSpacing = true;
+        private bool _showMoraleBar = true;
 
         private float _closeCohesionRadius = 3.0f;
         private float _gangRadius = 5.0f;
@@ -45,7 +48,8 @@ namespace SolidWallCohesion
         private int _globalRoutMaxAllies = 15;
         private int _globalRoutRatio = 4;
 
-        private float _widthMatchDepthFactor = 0.70f;
+        private float _widthMatchDepthFactor = 0.40f;
+        private float _minCombatSpacing = 1.2f;
 
         [SettingPropertyBool("Enable Mod", HintText = "Master switch to enable or disable Solid Wall & Morale Realism.", Order = 0, RequireRestart = false)]
         [SettingPropertyGroup("1. General", GroupOrder = 0)]
@@ -63,7 +67,7 @@ namespace SolidWallCohesion
             set { if (_enableRegroupPullBack != value) { _enableRegroupPullBack = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyBool("Enable Width Matching", HintText = "AI infantry formations match the width of opposing infantry lines.", Order = 2, RequireRestart = false)]
+        [SettingPropertyBool("Enable Width Matching", HintText = "AI infantry formations match the width of opposing infantry lines when not heavily outnumbered.", Order = 2, RequireRestart = false)]
         [SettingPropertyGroup("1. General", GroupOrder = 0)]
         public bool EnableWidthMatching
         {
@@ -71,7 +75,15 @@ namespace SolidWallCohesion
             set { if (_enableWidthMatching != value) { _enableWidthMatching = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyBool("Enable Overwhelm Rout", HintText = "Forces outnumbered units in the frontline or global battle to rout realistically.", Order = 3, RequireRestart = false)]
+        [SettingPropertyBool("AI Infantry Auto-ShieldWall", HintText = "Encourages AI infantry formations to hold Shield Wall instead of messy loose lines.", Order = 3, RequireRestart = false)]
+        [SettingPropertyGroup("1. General", GroupOrder = 0)]
+        public bool EnableAIAutoShieldWall
+        {
+            get { return _enableAIAutoShieldWall; }
+            set { if (_enableAIAutoShieldWall != value) { _enableAIAutoShieldWall = value; OnPropertyChanged(); } }
+        }
+
+        [SettingPropertyBool("Enable Overwhelm Rout", HintText = "Forces outnumbered units in the frontline or global battle to rout realistically.", Order = 4, RequireRestart = false)]
         [SettingPropertyGroup("1. General", GroupOrder = 0)]
         public bool EnableOverwhelmRout
         {
@@ -79,12 +91,28 @@ namespace SolidWallCohesion
             set { if (_enableOverwhelmRout != value) { _enableOverwhelmRout = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyBool("Keep Split Regiments on Delegate (F6)", HintText = "Prevents AI Delegate Command from merging your manually split formations back into one.", Order = 4, RequireRestart = false)]
+        [SettingPropertyBool("Keep Split Regiments on Delegate (F6)", HintText = "Prevents AI Delegate Command from merging your manually split formations back into one.", Order = 5, RequireRestart = false)]
         [SettingPropertyGroup("1. General", GroupOrder = 0)]
         public bool KeepSplitRegimentsOnDelegate
         {
             get { return _keepSplitRegimentsOnDelegate; }
             set { if (_keepSplitRegimentsOnDelegate != value) { _keepSplitRegimentsOnDelegate = value; OnPropertyChanged(); } }
+        }
+
+        [SettingPropertyBool("Enable Combat / Spear Spacing", HintText = "Keeps ~1.2m breathing room between opposing frontlines instead of clipping chests together.", Order = 6, RequireRestart = false)]
+        [SettingPropertyGroup("1. General", GroupOrder = 0)]
+        public bool EnableCombatSpacing
+        {
+            get { return _enableCombatSpacing; }
+            set { if (_enableCombatSpacing != value) { _enableCombatSpacing = value; OnPropertyChanged(); } }
+        }
+
+        [SettingPropertyBool("Show Morale Bar HUD", HintText = "Displays a live Infantry Morale bar window during battle.", Order = 7, RequireRestart = false)]
+        [SettingPropertyGroup("1. General", GroupOrder = 0)]
+        public bool ShowMoraleBar
+        {
+            get { return _showMoraleBar; }
+            set { if (_showMoraleBar != value) { _showMoraleBar = value; OnPropertyChanged(); } }
         }
 
         [SettingPropertyFloatingInteger("Close Cohesion Radius (m)", 1.5f, 6.0f, "0.0 'm'", HintText = "Shoulder-to-shoulder distance to nearest ally.", Order = 0, RequireRestart = false)]
@@ -175,12 +203,20 @@ namespace SolidWallCohesion
             set { if (_globalRoutRatio != value) { _globalRoutRatio = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyFloatingInteger("Width Match Max Factor", 0.40f, 1.00f, "0.00", HintText = "Max fraction of MaximumWidth AI infantry can stretch to (lower = keeps deeper ranks).", Order = 0, RequireRestart = false)]
+        [SettingPropertyFloatingInteger("Width Match Max Factor", 0.25f, 0.85f, "0.00", HintText = "Max fraction of MaximumWidth AI infantry can stretch to (0.40 keeps ~2.5-3 ranks deep instead of a thin 1-rank line).", Order = 0, RequireRestart = false)]
         [SettingPropertyGroup("4. Width Matching", GroupOrder = 3)]
         public float WidthMatchDepthFactor
         {
             get { return _widthMatchDepthFactor; }
             set { if (_widthMatchDepthFactor != value) { _widthMatchDepthFactor = value; OnPropertyChanged(); } }
+        }
+
+        [SettingPropertyFloatingInteger("Min Combat / Spear Spacing (m)", 0.8f, 2.0f, "0.0 'm'", HintText = "Minimum distance infantry keep from enemies in front of them.", Order = 1, RequireRestart = false)]
+        [SettingPropertyGroup("4. Width Matching", GroupOrder = 3)]
+        public float MinCombatSpacing
+        {
+            get { return _minCombatSpacing; }
+            set { if (_minCombatSpacing != value) { _minCombatSpacing = value; OnPropertyChanged(); } }
         }
     }
 }
