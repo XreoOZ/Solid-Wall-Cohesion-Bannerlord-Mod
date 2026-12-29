@@ -34,6 +34,7 @@ namespace SolidWallCohesion
         private bool _keepSplitRegimentsOnDelegate = true;
         private bool _enableCombatSpacing = true;
         private bool _showMoraleBar = true;
+        private bool _showQuickSplitPanel = true;
 
         private float _closeCohesionRadius = 3.0f;
         private float _gangRadius = 5.0f;
@@ -50,6 +51,8 @@ namespace SolidWallCohesion
 
         private float _widthMatchDepthFactor = 0.40f;
         private float _minCombatSpacing = 2.2f;
+        private float _shieldWallInfantryTriggerDist = 50.0f;
+        private float _shieldWallRangedTriggerDist = 140.0f;
 
         [SettingPropertyBool("Enable Mod", HintText = "Master switch to enable or disable Solid Wall & Morale Realism.", Order = 0, RequireRestart = false)]
         [SettingPropertyGroup("1. General", GroupOrder = 0)]
@@ -113,6 +116,14 @@ namespace SolidWallCohesion
         {
             get { return _showMoraleBar; }
             set { if (_showMoraleBar != value) { _showMoraleBar = value; OnPropertyChanged(); } }
+        }
+
+        [SettingPropertyBool("Show Quick Split Input Panel", HintText = "Shows a numeric input window in Deployment/Battle to transfer exact troop counts between regiments without using the slippery vanilla slider.", Order = 8, RequireRestart = false)]
+        [SettingPropertyGroup("1. General", GroupOrder = 0)]
+        public bool ShowQuickSplitPanel
+        {
+            get { return _showQuickSplitPanel; }
+            set { if (_showQuickSplitPanel != value) { _showQuickSplitPanel = value; OnPropertyChanged(); } }
         }
 
         [SettingPropertyFloatingInteger("Close Cohesion Radius (m)", 1.5f, 6.0f, "0.0 'm'", HintText = "Shoulder-to-shoulder distance to nearest ally.", Order = 0, RequireRestart = false)]
@@ -217,6 +228,22 @@ namespace SolidWallCohesion
         {
             get { return _minCombatSpacing; }
             set { if (_minCombatSpacing != value) { _minCombatSpacing = value; OnPropertyChanged(); } }
+        }
+
+        [SettingPropertyFloatingInteger("ShieldWall Trigger: Infantry Dist (m)", 20.0f, 120.0f, "0 'm'", HintText = "AI infantry switches to Shield Wall when enemy infantry is within this distance.", Order = 2, RequireRestart = false)]
+        [SettingPropertyGroup("4. Width Matching", GroupOrder = 3)]
+        public float ShieldWallInfantryTriggerDist
+        {
+            get { return _shieldWallInfantryTriggerDist; }
+            set { if (_shieldWallInfantryTriggerDist != value) { _shieldWallInfantryTriggerDist = value; OnPropertyChanged(); } }
+        }
+
+        [SettingPropertyFloatingInteger("ShieldWall Trigger: Archer Range (m)", 60.0f, 220.0f, "0 'm'", HintText = "AI infantry switches to Shield Wall when enemy archers/horse archers are within this range.", Order = 3, RequireRestart = false)]
+        [SettingPropertyGroup("4. Width Matching", GroupOrder = 3)]
+        public float ShieldWallRangedTriggerDist
+        {
+            get { return _shieldWallRangedTriggerDist; }
+            set { if (_shieldWallRangedTriggerDist != value) { _shieldWallRangedTriggerDist = value; OnPropertyChanged(); } }
         }
     }
 }

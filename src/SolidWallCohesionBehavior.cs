@@ -32,6 +32,7 @@ namespace SolidWallCohesion
         private static bool EnableOverwhelmRout { get { return Cfg == null || Cfg.EnableOverwhelmRout; } }
         private static bool EnableCombatSpacing { get { return Cfg == null || Cfg.EnableCombatSpacing; } }
         private static bool ShowMoraleBar { get { return Cfg == null || Cfg.ShowMoraleBar; } }
+        private static bool ShowQuickSplitPanel { get { return Cfg == null || Cfg.ShowQuickSplitPanel; } }
 
         private static float CloseCohesionRadius { get { return Cfg != null ? Cfg.CloseCohesionRadius : 3.0f; } }
         private static float GangRadius { get { return Cfg != null ? Cfg.GangRadius : 5.0f; } }
@@ -47,6 +48,8 @@ namespace SolidWallCohesion
         private static int GlobalRoutRatio { get { return Cfg != null ? Cfg.GlobalRoutRatio : 4; } }
         private static float WidthMatchDepthFactor { get { return Cfg != null ? Cfg.WidthMatchDepthFactor : 0.40f; } }
         private static float MinCombatSpacing { get { return Cfg != null ? Cfg.MinCombatSpacing : 2.2f; } }
+        private static float ShieldWallInfantryTriggerDist { get { return Cfg != null ? Cfg.ShieldWallInfantryTriggerDist : 50.0f; } }
+        private static float ShieldWallRangedTriggerDist { get { return Cfg != null ? Cfg.ShieldWallRangedTriggerDist : 140.0f; } }
 
         private static readonly FieldInfo MovementOrderField =
             typeof(Formation).GetField("_movementOrder", BindingFlags.Instance | BindingFlags.NonPublic);
@@ -63,9 +66,16 @@ namespace SolidWallCohesion
         private int _allyWaveringCount;
         private int _enemyWaveringCount;
 
+        private int _splitFromSlot = 1;
+        private int _splitToSlot = 2;
+        private int _splitAmount = 60;
+        private string _splitStatus = "";
+
         private readonly MBList<Agent> _nearbyBuffer = new MBList<Agent>();
         private readonly HashSet<int> _scriptedAgents = new HashSet<int>();
+        private readonly HashSet<int> _regroupingAgents = new HashSet<int>();
         private readonly Dictionary<Formation, Agent> _formationAnchors = new Dictionary<Formation, Agent>();
+        private readonly Dictionary<Formation, float> _lastArrangementChangeTime = new Dictionary<Formation, float>();
 
         public override MissionBehaviorType BehaviorType
         {
@@ -83,7 +93,9 @@ namespace SolidWallCohesion
             _hasLoggedError = false;
             _nearbyBuffer.Clear();
             _scriptedAgents.Clear();
+            _regroupingAgents.Clear();
             _formationAnchors.Clear();
+            _lastArrangementChangeTime.Clear();
         }
 
         public override void OnRemoveBehavior()
@@ -91,7 +103,9 @@ namespace SolidWallCohesion
             base.OnRemoveBehavior();
             _nearbyBuffer.Clear();
             _scriptedAgents.Clear();
+            _regroupingAgents.Clear();
             _formationAnchors.Clear();
+            _lastArrangementChangeTime.Clear();
         }
 
         protected override void OnEndMission()
@@ -99,14 +113,16 @@ namespace SolidWallCohesion
             base.OnEndMission();
             _nearbyBuffer.Clear();
             _scriptedAgents.Clear();
+            _regroupingAgents.Clear();
             _formationAnchors.Clear();
+            _lastArrangementChangeTime.Clear();
         }
 
         public override void OnMissionTick(float dt)
         {
             base.OnMissionTick(dt);
 
-            if (Mission == null || Mission.Mode != MissionMode.Battle || !Mission.IsDeploymentFinished || !EnableMod)
+            if (Mission == null || !EnableMod)
             {
                 return;
             }
@@ -114,6 +130,16 @@ namespace SolidWallCohesion
             bool isField = Mission.IsFieldBattle;
             bool isSiege = Mission.IsSiegeBattle;
             if (!isField && !isSiege)
+            {
+                return;
+            }
+
+            if (ShowQuickSplitPanel && (Mission.Mode == MissionMode.Deployment || Mission.Mode == MissionMode.Battle))
+            {
+                DrawQuickSplitPanel();
+            }
+
+            if (Mission.Mode != MissionMode.Battle || !Mission.IsDeploymentFinished)
             {
                 return;
             }
@@ -296,11 +322,13 @@ namespace SolidWallCohesion
                         {
                             agent.SetScriptedPosition(ref anchorPos, false, Agent.AIScriptedFrameFlags.None);
                             _scriptedAgents.Add(agent.Index);
+                            _regroupingAgents.Add(agent.Index);
                         }
                     }
                 }
                 else
                 {
+                    _regroupingAgents.Remove(agent.Index);
                     // Lepas kontrol jika sudah kembali dekat regimen atau kembali seimbang atau mode Loose/Scatter
                     // (Kecuali jika sedang ditahan oleh Combat Spacing)
                     if (isLooseOrScatter || !hasValidAnchor || distToRegiment <= RejoinRegimentDist || (!isCharging && !isolatedFromWall && !farFromRegiment) || (isCharging && !outnumberedInGang))
@@ -317,6 +345,66 @@ namespace SolidWallCohesion
             _allyWaveringCount = allyWavering;
             _enemyAvgMorale = enemyTotal > 0 ? (enemySum / enemyTotal) : 0f;
             _enemyWaveringCount = enemyWavering;
+        }
+
+        private void DrawQuickSplitPanel()
+        {
+            try
+            {
+                Team playerTeam = Mission.PlayerTeam;
+                if (playerTeam == null || !playerTeam.IsValid)
+                {
+                    return;
+                }
+
+                Imgui.BeginMainThreadScope();
+                Imgui.Begin("Quick Regiment Split (No Slider)");
+                Imgui.InputInt("From Slot (1-8)", ref _splitFromSlot);
+                Imgui.InputInt("To Slot (1-8)", ref _splitToSlot);
+                Imgui.InputInt("Troop Count", ref _splitAmount);
+
+                if (_splitFromSlot < 1) _splitFromSlot = 1;
+                if (_splitFromSlot > 8) _splitFromSlot = 8;
+                if (_splitToSlot < 1) _splitToSlot = 1;
+                if (_splitToSlot > 8) _splitToSlot = 8;
+                if (_splitAmount < 1) _splitAmount = 1;
+
+                if (Imgui.Button("Transfer Troops"))
+                {
+                    ExecuteQuickSplit(playerTeam, _splitFromSlot - 1, _splitToSlot - 1, _splitAmount);
+                }
+
+                if (!string.IsNullOrEmpty(_splitStatus))
+                {
+                    Imgui.Text(_splitStatus);
+                }
+                Imgui.End();
+                Imgui.EndMainThreadScope();
+            }
+            catch
+            {
+            }
+        }
+
+        private void ExecuteQuickSplit(Team playerTeam, int fromIdx, int toIdx, int amount)
+        {
+            if (fromIdx == toIdx)
+            {
+                _splitStatus = "From and To slots must differ.";
+                return;
+            }
+
+            Formation fromForm = playerTeam.GetFormation((FormationClass)fromIdx);
+            Formation toForm = playerTeam.GetFormation((FormationClass)toIdx);
+            if (fromForm == null || toForm == null || fromForm.CountOfUnits <= 0)
+            {
+                _splitStatus = "Source regiment is empty.";
+                return;
+            }
+
+            int actual = Math.Min(amount, fromForm.CountOfUnits);
+            fromForm.TransferUnitsAux(toForm, actual, true, true);
+            _splitStatus = string.Format("Moved {0} troops: [{1}] -> [{2}]", actual, fromIdx + 1, toIdx + 1);
         }
 
         private void DrawMoraleBarHud()
@@ -365,7 +453,7 @@ namespace SolidWallCohesion
                 }
 
                 Formation form = agent.Formation;
-                if (IsLooseOrScatter(form) || !agent.CanBeAssignedForScriptedMovement())
+                if (IsLooseOrScatter(form) || _regroupingAgents.Contains(agent.Index) || !agent.CanBeAssignedForScriptedMovement())
                 {
                     continue;
                 }
@@ -786,11 +874,29 @@ namespace SolidWallCohesion
 
                     if (EnableAIAutoShieldWall)
                     {
-                        var arr = form.ArrangementOrder.OrderEnum;
-                        if (arr == ArrangementOrder.ArrangementOrderEnum.Line ||
-                            arr == ArrangementOrder.ArrangementOrderEnum.Loose)
+                        float now = Mission.CurrentTime;
+                        float lastChange;
+                        _lastArrangementChangeTime.TryGetValue(form, out lastChange);
+                        if (now - lastChange >= 6.0f)
                         {
-                            form.SetArrangementOrder(ArrangementOrder.ArrangementOrderShieldWall);
+                            var arr = form.ArrangementOrder.OrderEnum;
+                            bool shouldShieldWall = ShouldHoldShieldWallNow(form, 0f);
+                            bool clearlyFarAway = !ShouldHoldShieldWallNow(form, 30f);
+
+                            if (shouldShieldWall)
+                            {
+                                if (arr == ArrangementOrder.ArrangementOrderEnum.Line ||
+                                    arr == ArrangementOrder.ArrangementOrderEnum.Loose)
+                                {
+                                    form.SetArrangementOrder(ArrangementOrder.ArrangementOrderShieldWall);
+                                    _lastArrangementChangeTime[form] = now;
+                                }
+                            }
+                            else if (clearlyFarAway && arr == ArrangementOrder.ArrangementOrderEnum.ShieldWall && !IsFormationCharging(form))
+                            {
+                                form.SetArrangementOrder(ArrangementOrder.ArrangementOrderLine);
+                                _lastArrangementChangeTime[form] = now;
+                            }
                         }
                     }
 
@@ -824,6 +930,68 @@ namespace SolidWallCohesion
                     }
                 }
             }
+        }
+
+        private bool ShouldHoldShieldWallNow(Formation form, float extraBuffer)
+        {
+            if (form == null || form.Team == null || form.QuerySystem == null)
+            {
+                return false;
+            }
+
+            Vec2 myPos = form.QuerySystem.AverageAllyPosition;
+            float infDist = ShieldWallInfantryTriggerDist + extraBuffer;
+            float rangedDist = ShieldWallRangedTriggerDist + extraBuffer;
+            float infDistSq = infDist * infDist;
+            float rangedDistSq = rangedDist * rangedDist;
+
+            var teams = Mission.Teams;
+            if (teams == null)
+            {
+                return false;
+            }
+
+            for (int t = 0; t < teams.Count; t++)
+            {
+                Team enemyTeam = teams[t];
+                if (enemyTeam == null || !enemyTeam.IsValid || enemyTeam.Side == form.Team.Side)
+                {
+                    continue;
+                }
+
+                var enemyForms = enemyTeam.FormationsIncludingEmpty;
+                if (enemyForms == null)
+                {
+                    continue;
+                }
+
+                for (int f = 0; f < enemyForms.Count; f++)
+                {
+                    Formation ef = enemyForms[f];
+                    if (ef == null || ef.CountOfUnits <= 0 || ef.QuerySystem == null)
+                    {
+                        continue;
+                    }
+
+                    float dSq = myPos.DistanceSquared(ef.QuerySystem.AverageAllyPosition);
+                    if (ef.QuerySystem.IsRangedFormation || ef.QuerySystem.IsRangedCavalryFormation)
+                    {
+                        if (dSq <= rangedDistSq)
+                        {
+                            return true;
+                        }
+                    }
+                    else if (ef.QuerySystem.IsInfantryFormation)
+                    {
+                        if (dSq <= infDistSq)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+
+            return false;
         }
 
         private float GetLargestOpposingInfantryWidth(BattleSideEnum mySide, out int bestCount)
@@ -995,12 +1163,16 @@ namespace SolidWallCohesion
 
         private void ReleaseScriptedIfNeeded(Agent agent)
         {
-            if (agent != null && _scriptedAgents.Contains(agent.Index))
+            if (agent != null)
             {
-                _scriptedAgents.Remove(agent.Index);
-                if (agent.IsActive() && agent.IsAIControlled)
+                _regroupingAgents.Remove(agent.Index);
+                if (_scriptedAgents.Contains(agent.Index))
                 {
-                    agent.DisableScriptedMovement();
+                    _scriptedAgents.Remove(agent.Index);
+                    if (agent.IsActive() && agent.IsAIControlled)
+                    {
+                        agent.DisableScriptedMovement();
+                    }
                 }
             }
         }
