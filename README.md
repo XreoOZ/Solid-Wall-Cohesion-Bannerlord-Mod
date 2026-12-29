@@ -8,6 +8,7 @@ A Mount & Blade II: Bannerlord mod (`v1.5.7`, RBM-compatible) that improves infa
 - **5m "Gang" Mechanic (`Charge`):** During a `Charge`, infantry fight aggressively when locally balanced (`1v1`, `2v2`), but become wavering and fall back to regroup with their main regiment if locally outnumbered (`1v2` or worse within 5m).
 - **AI Formation Width Matching:** AI infantry formations automatically match the width of opposing infantry lines while preserving safe rank depth.
 - **Frontline & Global Overwhelm Rout:** Heavily outnumbered troops in the local frontline (`4:1`) or global battle (`100 vs 5`) suffer morale shock and rout instead of fighting suicidally to the last man.
+- **Keep Split Regiments on Delegate (F6):** Prevents AI Delegate Command from merging your manually split formations back together.
 - **MCM v5 Support:** All thresholds, radii, and toggles are configurable in-game via **Mod Options -> Solid Wall & Morale Realism**.
 
 ## Requirements

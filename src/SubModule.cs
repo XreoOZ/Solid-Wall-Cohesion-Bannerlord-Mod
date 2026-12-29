@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using HarmonyLib;
 using TaleWorlds.MountAndBlade;
 
 namespace SolidWallCohesion
@@ -8,6 +10,8 @@ namespace SolidWallCohesion
     {
         internal static readonly string DebugLogPath =
             @"D:\SteamLibrary\steamapps\common\Mount & Blade II Bannerlord\Modules\SolidWallCohesion\debug.log";
+
+        private static Harmony _harmony;
 
         internal static void Log(string msg)
         {
@@ -20,14 +24,67 @@ namespace SolidWallCohesion
             }
         }
 
+        protected override void OnSubModuleLoad()
+        {
+            base.OnSubModuleLoad();
+            try
+            {
+                _harmony = new Harmony("com.xreooz.solidwallcohesion");
+                _harmony.PatchAll(typeof(SubModule).Assembly);
+            }
+            catch (Exception ex)
+            {
+                Log("Harmony patch error: " + ex);
+            }
+        }
+
         public override void OnMissionBehaviorInitialize(Mission mission)
         {
             base.OnMissionBehaviorInitialize(mission);
             if (mission != null && mission.CombatType == Mission.MissionCombatType.Combat)
             {
-                Log("OnMissionBehaviorInitialize: attaching SolidWallCohesionBehavior (Mode=" + mission.Mode + ")");
                 mission.AddMissionBehavior(new SolidWallCohesionBehavior());
             }
+        }
+    }
+
+    [HarmonyPatch(typeof(TacticComponent))]
+    internal static class KeepSplitFormationsPatches
+    {
+        private static bool ShouldPreservePlayerFormations(TacticComponent instance)
+        {
+            var cfg = ModSettings.Instance;
+            if (cfg != null && (!cfg.EnableMod || !cfg.KeepSplitRegimentsOnDelegate))
+            {
+                return false;
+            }
+            return instance != null && instance.Team != null && instance.Team.IsPlayerTeam;
+        }
+
+        [HarmonyPrefix]
+        [HarmonyPatch("ConsolidateFormations")]
+        private static bool ConsolidateFormationsPrefix(
+            TacticComponent __instance,
+            List<Formation> formationsToConsolidate,
+            ref List<Formation> __result)
+        {
+            if (ShouldPreservePlayerFormations(__instance))
+            {
+                __result = formationsToConsolidate;
+                return false;
+            }
+            return true;
+        }
+
+        [HarmonyPrefix]
+        [HarmonyPatch("SplitFormationClassIntoGivenNumber")]
+        private static bool SplitFormationClassPrefix(TacticComponent __instance)
+        {
+            if (ShouldPreservePlayerFormations(__instance))
+            {
+                return false;
+            }
+            return true;
         }
     }
 }

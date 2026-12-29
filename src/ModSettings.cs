@@ -30,6 +30,7 @@ namespace SolidWallCohesion
         private bool _enableRegroupPullBack = true;
         private bool _enableWidthMatching = true;
         private bool _enableOverwhelmRout = true;
+        private bool _keepSplitRegimentsOnDelegate = true;
 
         private float _closeCohesionRadius = 3.0f;
         private float _gangRadius = 5.0f;
@@ -76,6 +77,14 @@ namespace SolidWallCohesion
         {
             get { return _enableOverwhelmRout; }
             set { if (_enableOverwhelmRout != value) { _enableOverwhelmRout = value; OnPropertyChanged(); } }
+        }
+
+        [SettingPropertyBool("Keep Split Regiments on Delegate (F6)", HintText = "Prevents AI Delegate Command from merging your manually split formations back into one.", Order = 4, RequireRestart = false)]
+        [SettingPropertyGroup("1. General", GroupOrder = 0)]
+        public bool KeepSplitRegimentsOnDelegate
+        {
+            get { return _keepSplitRegimentsOnDelegate; }
+            set { if (_keepSplitRegimentsOnDelegate != value) { _keepSplitRegimentsOnDelegate = value; OnPropertyChanged(); } }
         }
 
         [SettingPropertyFloatingInteger("Close Cohesion Radius (m)", 1.5f, 6.0f, "0.0 'm'", HintText = "Shoulder-to-shoulder distance to nearest ally.", Order = 0, RequireRestart = false)]

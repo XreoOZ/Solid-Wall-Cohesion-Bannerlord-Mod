@@ -5,6 +5,7 @@
   <SingleplayerModule value="true"/>
   <MultiplayerModule value="false"/>
   <DependedModules>
+    <DependedModule Id="Bannerlord.Harmony"/>
     <DependedModule Id="Bannerlord.MBOptionScreen"/>
     <DependedModule Id="Native"/>
     <DependedModule Id="SandBoxCore"/>
@@ -13,6 +14,7 @@
     <DependedModule Id="RBM" Optional="true"/>
   </DependedModules>
   <DependedModuleMetadatas>
+    <DependedModuleMetadata id="Bannerlord.Harmony" order="LoadBeforeThis"/>
     <DependedModuleMetadata id="Bannerlord.MBOptionScreen" order="LoadBeforeThis"/>
     <DependedModuleMetadata id="Native" order="LoadBeforeThis"/>
     <DependedModuleMetadata id="SandBoxCore" order="LoadBeforeThis"/>
