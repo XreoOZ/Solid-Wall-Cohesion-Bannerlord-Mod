@@ -27,8 +27,8 @@ namespace SolidWallCohesion
 
         private static bool EnableMod { get { return Cfg == null || Cfg.EnableMod; } }
         private static bool EnableRegroupPullBack { get { return Cfg == null || Cfg.EnableRegroupPullBack; } }
-        private static bool EnableWidthMatching { get { return Cfg == null || Cfg.EnableWidthMatching; } }
-        private static bool EnableAIAutoShieldWall { get { return Cfg == null || Cfg.EnableAIAutoShieldWall; } }
+        private static bool EnableWidthMatching { get { return Cfg != null && Cfg.EnableWidthMatching; } }
+        private static bool EnableAIAutoShieldWall { get { return Cfg != null && Cfg.EnableAIAutoShieldWall; } }
         private static bool EnableOverwhelmRout { get { return Cfg == null || Cfg.EnableOverwhelmRout; } }
         private static bool EnableCombatSpacing { get { return Cfg == null || Cfg.EnableCombatSpacing; } }
         private static bool ShowMoraleBar { get { return Cfg == null || Cfg.ShowMoraleBar; } }
@@ -47,7 +47,7 @@ namespace SolidWallCohesion
         private static int GlobalRoutMaxAllies { get { return Cfg != null ? Cfg.GlobalRoutMaxAllies : 15; } }
         private static int GlobalRoutRatio { get { return Cfg != null ? Cfg.GlobalRoutRatio : 4; } }
         private static float WidthMatchDepthFactor { get { return Cfg != null ? Cfg.WidthMatchDepthFactor : 0.40f; } }
-        private static float MinCombatSpacing { get { return Cfg != null ? Cfg.MinCombatSpacing : 3.0f; } }
+        private static float MinCombatSpacing { get { return Cfg != null ? Cfg.MinCombatSpacing : 2.5f; } }
         private static float ShieldWallInfantryTriggerDist { get { return Cfg != null ? Cfg.ShieldWallInfantryTriggerDist : 50.0f; } }
         private static float ShieldWallRangedTriggerDist { get { return Cfg != null ? Cfg.ShieldWallRangedTriggerDist : 140.0f; } }
 
@@ -69,6 +69,7 @@ namespace SolidWallCohesion
         private readonly MBList<Agent> _nearbyBuffer = new MBList<Agent>();
         private readonly HashSet<int> _scriptedAgents = new HashSet<int>();
         private readonly HashSet<int> _regroupingAgents = new HashSet<int>();
+        private readonly HashSet<int> _targetDisabledAgents = new HashSet<int>();
         private readonly Dictionary<Formation, Agent> _formationAnchors = new Dictionary<Formation, Agent>();
         private readonly Dictionary<Formation, float> _lastArrangementChangeTime = new Dictionary<Formation, float>();
 
@@ -89,6 +90,7 @@ namespace SolidWallCohesion
             _nearbyBuffer.Clear();
             _scriptedAgents.Clear();
             _regroupingAgents.Clear();
+            _targetDisabledAgents.Clear();
             _formationAnchors.Clear();
             _lastArrangementChangeTime.Clear();
         }
@@ -99,6 +101,7 @@ namespace SolidWallCohesion
             _nearbyBuffer.Clear();
             _scriptedAgents.Clear();
             _regroupingAgents.Clear();
+            _targetDisabledAgents.Clear();
             _formationAnchors.Clear();
             _lastArrangementChangeTime.Clear();
         }
@@ -109,6 +112,7 @@ namespace SolidWallCohesion
             _nearbyBuffer.Clear();
             _scriptedAgents.Clear();
             _regroupingAgents.Clear();
+            _targetDisabledAgents.Clear();
             _formationAnchors.Clear();
             _lastArrangementChangeTime.Clear();
         }
@@ -235,7 +239,7 @@ namespace SolidWallCohesion
                 bool isCharging = IsFormationCharging(formation);
                 bool isolatedFromWall = !isLooseOrScatter && (closeAllies == 0 || supportAllies <= 1);
 
-                // 1. Moral Scaling: bonus hanya jika dekat dengan regimen utama
+                // 1. Moral Scaling: bonus hanya jika dekat dengan regimen utama (tidak pernah menjatuhkan moral cuma karena terisolasi/terpancing agar tidak bisa di-cheese desertir)
                 if (ai != null)
                 {
                     if (!farFromRegiment && supportAllies >= 5 && (isLooseOrScatter || closeAllies >= 1))
@@ -244,13 +248,6 @@ namespace SolidWallCohesion
                         if (ai.Morale < maxBoostedMorale)
                         {
                             ai.Morale = Math.Min(maxBoostedMorale, ai.Morale + SolidWallMoraleBonus);
-                        }
-                    }
-                    else if (farFromRegiment || isolatedFromWall)
-                    {
-                        if (ai.Morale > WaveringMoraleFloor)
-                        {
-                            ai.Morale = Math.Max(WaveringMoraleFloor, ai.Morale - WaveringMoraleStep);
                         }
                     }
 
@@ -280,10 +277,11 @@ namespace SolidWallCohesion
                     continue;
                 }
 
-                // 2. Regroup & Strict Formation Discipline:
-                // - Mode Non-Charge (Move to Position / ShieldWall / Line / Advance): HARAM keluar barisan -> harus gerak 1 regimen!
-                //   Jika ada prajurit terisolasi atau keluar > 2.5m dari slot formasinya, reset target kejarannya agar tetap ikut barisan.
-                // - Mode Charge: mini-gang diizinkan (tidak ditarik mundur).
+                // 2. Strict 1-Regiment Discipline (Anti-Bait):
+                // - Mode Non-Charge (Move / ShieldWall / Line / Advance): HARAM keluar barisan!
+                //   Jika prajurit keluar > 2.5m dari slot formasinya atau terisolasi, matikan auto-target sementara & reset targetnya agar tidak terpancing keluar barisan.
+                // - Mode Charge: kembalikan auto-target penuh (mini-gang diizinkan).
+                bool holdFormationLine = false;
                 if (!isLooseOrScatter && !isCharging && EnableRegroupPullBack)
                 {
                     bool driftedFromSlot = false;
@@ -296,10 +294,25 @@ namespace SolidWallCohesion
                         }
                     }
 
-                    if ((isolatedFromWall || farFromRegiment || driftedFromSlot) && agent.GetTargetAgent() != null)
+                    holdFormationLine = isolatedFromWall || farFromRegiment || driftedFromSlot;
+                }
+
+                if (holdFormationLine)
+                {
+                    if (!_targetDisabledAgents.Contains(agent.Index))
+                    {
+                        agent.SetAutomaticTargetSelection(false);
+                        _targetDisabledAgents.Add(agent.Index);
+                    }
+                    if (agent.GetTargetAgent() != null)
                     {
                         agent.InvalidateTargetAgent();
                     }
+                }
+                else if (_targetDisabledAgents.Contains(agent.Index))
+                {
+                    _targetDisabledAgents.Remove(agent.Index);
+                    agent.SetAutomaticTargetSelection(true);
                 }
 
                 if (_regroupingAgents.Contains(agent.Index))
