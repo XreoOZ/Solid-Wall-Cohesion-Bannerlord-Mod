@@ -175,6 +175,35 @@ namespace SolidWallCohesion
                     Formation.SetArrangementOrder(ArrangementOrder.ArrangementOrderLine);
                 }
             }
+
+            // Enforce minimum 2 ranks deep on AI infantry (never stretch into a 1-rank paper-thin line!)
+            EnforceMinimumTwoRanks(Formation, Mission.Current.CurrentTime);
+        }
+
+        private float _lastRankFixTime;
+
+        private void EnforceMinimumTwoRanks(Formation form, float now)
+        {
+            if (form == null || !form.IsAIControlled || form.CountOfUnits < 10 || (now - _lastRankFixTime) < 2.5f)
+            {
+                return;
+            }
+
+            ArrangementOrder.ArrangementOrderEnum arr = form.ArrangementOrder.OrderEnum;
+            if (arr != ArrangementOrder.ArrangementOrderEnum.ShieldWall && arr != ArrangementOrder.ArrangementOrderEnum.Line)
+            {
+                return;
+            }
+
+            float maxTwoRankWidth = Math.Max(form.MinimumWidth, form.MaximumWidth * 0.48f);
+            LineFormation line = form.Arrangement as LineFormation;
+            bool tooThin = (line != null && line.RankCount < 2) || (form.Width > maxTwoRankWidth + 1.5f);
+
+            if (tooThin)
+            {
+                form.SetFormOrder(FormOrder.FormOrderCustom(maxTwoRankWidth), true);
+                _lastRankFixTime = now;
+            }
         }
 
         protected override void CalculateCurrentOrder()
@@ -390,40 +419,64 @@ namespace SolidWallCohesion
                 return;
             }
 
-            Vec2 finalEngage2D = ComputeEngagementCenter(enemyCenter, dirToEnemy, enemyHalfExtent, myHalfDepth, combatGap);
+            // PARALLEL WALL ALIGNMENT:
+            // When facing an enemy wall head-on (<= 38m), snap facing parallel to -enemyFacing
+            // so left wing, center, and right wing share the exact same gap (ZERO "X" crossing!).
+            Vec2 wallFacing = ComputeParallelWallFacing(target, dirToEnemy, centerDist);
 
-            // ONE-WAY ADVANCE / STAND YOUR GROUND:
-            // Never backpedal / "give in" just because the enemy pushed closer or charged into us!
-            // Advance forward ONLY when there is open space beyond combatGap (e.g. enemy fell back or front rank thinned).
-            float forwardDelta = Vec2.DotProduct(finalEngage2D - myCenter, dirToEnemy);
-            if (forwardDelta <= 0f)
+            // Measure TRUE front-rank-to-front-rank gap along the parallel wall normal (88th-percentile front shield row!)
+            // plus closing-velocity brake so two advancing walls stop cleanly without overshooting into kissing range!
+            float centerNormalDist = Vec2.DotProduct(enemyCenter - myCenter, wallFacing);
+            float myFrontProj = MeasureFrontProjection(Formation, wallFacing);
+            float enemyFrontProj = MeasureFrontProjection(target, -wallFacing);
+            float trueFrontGap = centerNormalDist - myFrontProj - enemyFrontProj;
+
+            Vec2 relVel = target.CachedCurrentVelocity - Formation.CachedCurrentVelocity;
+            float closingSpeed = Math.Max(0f, -Vec2.DotProduct(relVel, wallFacing));
+            float brakeMargin = Clamp(closingSpeed * 0.45f, 0f, 1.4f);
+
+            // Hysteresis gate:
+            //  - Stand your ground (NEVER give in / backpedal) while trueFrontGap <= combatGap + 0.55m (or braking into contact)
+            //  - Advance forward ONLY when real space opens up (trueFrontGap > combatGap + 0.55m, e.g. enemy fell back or front rank died)
+            float pushThreshold = combatGap + Math.Max(0.55f, brakeMargin);
+            if (trueFrontGap <= pushThreshold)
             {
-                // Enemy is already at or inside combatGap -> HOLD CURRENT GROUND firmly!
-                // Only adjust laterally if enemy shifted far sideways (> 3.0m), never step backward.
-                Vec2 holdGround2D = finalEngage2D - dirToEnemy * forwardDelta;
+                // Hold current ground firmly — NEVER backpedal, NEVER walk into kissing range!
                 if (!_lastCommittedMovePos.IsValid)
                 {
                     _lastCommittedMovePos = MakeSafeWorldPosition(Mission.Current.Scene, myCenter, Formation);
                 }
                 else
                 {
-                    // Check if previously committed pos would drag us backward relative to current ground
-                    float committedForward = Vec2.DotProduct(_lastCommittedMovePos.AsVec2 - myCenter, dirToEnemy);
-                    if (committedForward < -0.5f)
+                    float committedAhead = Vec2.DotProduct(_lastCommittedMovePos.AsVec2 - myCenter, wallFacing);
+                    if (committedAhead > 0.35f || committedAhead < -0.5f)
                     {
                         _lastCommittedMovePos = MakeSafeWorldPosition(Mission.Current.Scene, myCenter, Formation);
                     }
-                    else if (_lastCommittedMovePos.AsVec2.DistanceSquared(holdGround2D) > 9.0f) // > 3.0m lateral shift
+                    else
                     {
-                        _lastCommittedMovePos = MakeSafeWorldPosition(Mission.Current.Scene, holdGround2D, Formation);
+                        // Allow lateral tracking ONLY if enemy wall shifted significantly sideways (> 3.5m) without stepping backward
+                        Vec2 wallRight = wallFacing.RightVec();
+                        wallRight.Normalize();
+                        float lateralDiff = Vec2.DotProduct(enemyCenter - myCenter, wallRight);
+                        float maxLat = Math.Max(2.5f, Math.Abs(target.Width - Formation.Width) * 0.40f + 2.0f);
+                        if (Math.Abs(lateralDiff) > maxLat + 2.0f)
+                        {
+                            float stepLat = lateralDiff > 0f ? (lateralDiff - maxLat) : (lateralDiff + maxLat);
+                            Vec2 lateralTarget = myCenter + wallRight * stepLat;
+                            _lastCommittedMovePos = MakeSafeWorldPosition(Mission.Current.Scene, lateralTarget, Formation);
+                        }
                     }
                 }
                 CurrentOrder = MovementOrder.MovementOrderMove(_lastCommittedMovePos);
-                CurrentFacingOrder = FacingOrder.FacingOrderLookAtDirection(dirToEnemy);
+                CurrentFacingOrder = FacingOrder.FacingOrderLookAtDirection(wallFacing);
                 return;
             }
 
-            CommitMoveWithDeadband(finalEngage2D, dirToEnemy);
+            // Real open space exists ahead (trueFrontGap > pushThreshold) -> advance cleanly along wallFacing to reach combatGap!
+            float advanceStep = Math.Max(0f, trueFrontGap - combatGap);
+            Vec2 finalEngage2D = myCenter + wallFacing * advanceStep;
+            CommitMoveWithDeadband(finalEngage2D, wallFacing);
         }
 
         /// <summary>
@@ -594,6 +647,69 @@ namespace SolidWallCohesion
             float halfWidth = Clamp(form.Width * 0.5f, 1.0f, 8.0f);
             float extent = align * halfDepth + (1.0f - align) * halfWidth;
             return Clamp(extent, 0.8f, 6.0f);
+        }
+
+        /// <summary>
+        /// Returns parallel wall facing (-enemyFacing) when confronting an opposing wall head-on (&lt;= 38m),
+        /// preventing diagonal "X" crossings where one wing kisses while the other wing has a huge gap.
+        /// Falls back to dirToEnemy for distant approaches or flank/rear attacks.
+        /// </summary>
+        internal static Vec2 ComputeParallelWallFacing(Formation enemy, Vec2 dirToEnemy, float centerDist)
+        {
+            if (centerDist <= 38.0f && enemy != null && enemy.CountOfUnits >= 8)
+            {
+                Vec2 enemyFacing = enemy.Direction;
+                if (enemyFacing.IsValid && enemyFacing.LengthSquared > 0.01f)
+                {
+                    enemyFacing.Normalize();
+                    if (Vec2.DotProduct(-enemyFacing, dirToEnemy) > 0.55f)
+                    {
+                        return -enemyFacing;
+                    }
+                }
+            }
+            return dirToEnemy;
+        }
+
+        /// <summary>
+        /// Measures the actual 88th-percentile front-rank distance from CachedAveragePosition along the given axis.
+        /// Much more accurate than Depth/2 when rear ranks lag or casualties thin the formation.
+        /// </summary>
+        internal static float MeasureFrontProjection(Formation form, Vec2 axis)
+        {
+            if (form == null)
+            {
+                return 1.0f;
+            }
+
+            Vec2 center = form.CachedAveragePosition;
+            var units = form.UnitsWithoutLooseDetachedOnes;
+            if (units == null || units.Count == 0)
+            {
+                return Clamp(form.Depth * 0.5f, 0.8f, 6.0f);
+            }
+
+            List<float> projs = new List<float>(32);
+            int step = Math.Max(1, units.Count / 32);
+            for (int i = 0; i < units.Count; i += step)
+            {
+                Agent a = units[i] as Agent;
+                if (a != null && a.IsActive() && a.IsHuman && !a.HasMount)
+                {
+                    projs.Add(Vec2.DotProduct(a.Position.AsVec2 - center, axis));
+                }
+            }
+
+            if (projs.Count == 0)
+            {
+                return Clamp(form.Depth * 0.5f, 0.8f, 6.0f);
+            }
+
+            projs.Sort();
+            int p88 = (int)(projs.Count * 0.88f);
+            if (p88 < 0) p88 = 0;
+            if (p88 >= projs.Count) p88 = projs.Count - 1;
+            return Clamp(projs[p88], 0.4f, 8.0f);
         }
 
         internal static Vec2 ComputeEngagementCenter(

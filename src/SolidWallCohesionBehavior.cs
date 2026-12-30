@@ -238,7 +238,9 @@ namespace SolidWallCohesion
                         !IsLooseOrScatter(form))
                     {
                         _playerEngagingFormations.Add(form);
-                        _playerEngageLastPos.Remove(form);
+                        // Apply IMMEDIATELY on the exact same frame (0ms delay) so spamming Engage
+                        // never lets Vanilla Advance creep forward into kissing range!
+                        ApplySinglePlayerEngageWall(form);
                     }
                     else if (orderType == OrderType.Move ||
                              orderType == OrderType.MoveToLineSegment ||
@@ -401,9 +403,13 @@ namespace SolidWallCohesion
                 if (_widthSyncTimer >= WidthSyncInterval)
                 {
                     _widthSyncTimer = 0f;
-                    if (isField && EnableWidthMatching)
+                    if (isField)
                     {
-                        UpdateFormationWidthMatching();
+                        EnforceMinimumTwoRanksAllAIInfantry();
+                        if (EnableWidthMatching)
+                        {
+                            UpdateFormationWidthMatching();
+                        }
                     }
                 }
 
@@ -430,7 +436,7 @@ namespace SolidWallCohesion
         }
 
         // =====================================================================
-        // 0. PLAYER ENGAGE (F1-F4) CLAMP: STOP AT WEAPON REACH IN FRONT OF ENEMY
+        // 0. PLAYER ENGAGE (F1-F4) CLAMP: PARALLEL WALL + TRUE FRONT GAP + 0ms HOLD
         //    (Zero MovementOrder struct Harmony patches -> 100% crash-safe on v1.5.8!)
         // =====================================================================
         private void UpdatePlayerEngageWallSpacing()
@@ -455,69 +461,7 @@ namespace SolidWallCohesion
                     continue;
                 }
 
-                Formation enemy = form.TargetFormation;
-                if (enemy == null || enemy.CountOfUnits <= 0)
-                {
-                    enemy = BehaviorSolidWallInfantry.FindPrimaryEnemyFormation(form);
-                }
-
-                if (enemy == null || enemy.CountOfUnits <= 0)
-                {
-                    continue;
-                }
-
-                Vec2 myCenter = form.CachedAveragePosition;
-                Vec2 enemyCenter = enemy.CachedAveragePosition;
-                Vec2 toEnemy = enemyCenter - myCenter;
-                float dist = toEnemy.Length;
-                if (dist < 0.05f)
-                {
-                    continue;
-                }
-
-                Vec2 dir = toEnemy / dist;
-                float myHalfDepth = form.Depth * 0.5f;
-                if (myHalfDepth < 0.8f) myHalfDepth = 0.8f;
-                else if (myHalfDepth > 6.0f) myHalfDepth = 6.0f;
-
-                float enemyHalfExtent = BehaviorSolidWallInfantry.ComputeDirectionalHalfExtent(enemy, dir);
-                float combatGap = GetCachedFormationCombatGap(form);
-
-                // Stop cleanly at weapon-reach distance IN FRONT of the enemy frontline (never walk through!)
-                Vec2 engageCenter = BehaviorSolidWallInfantry.ComputeEngagementCenter(enemyCenter, dir, enemyHalfExtent, myHalfDepth, combatGap);
-
-                // ONE-WAY ADVANCE / HOLD GROUND:
-                // Never backpedal player's Engage wall just because enemy pushed closer or charged into us!
-                float forwardDelta = Vec2.DotProduct(engageCenter - myCenter, dir);
-                if (forwardDelta <= 0f)
-                {
-                    WorldPosition curLast;
-                    bool hadLast = _playerEngageLastPos.TryGetValue(form, out curLast);
-                    if (!hadLast || !curLast.IsValid || Vec2.DotProduct(curLast.AsVec2 - myCenter, dir) < -0.5f)
-                    {
-                        WorldPosition holdWp = BehaviorSolidWallInfantry.MakeSafeWorldPosition(Mission.Scene, myCenter, form);
-                        if (holdWp.IsValid && holdWp.GetNavMesh() != UIntPtr.Zero)
-                        {
-                            form.SetMovementOrder(MovementOrder.MovementOrderMove(holdWp));
-                            form.SetFacingOrder(FacingOrder.FacingOrderLookAtDirection(dir));
-                            _playerEngageLastPos[form] = holdWp;
-                        }
-                    }
-                    continue;
-                }
-
-                WorldPosition lastWp;
-                bool hasLast = _playerEngageLastPos.TryGetValue(form, out lastWp);
-                if (!hasLast || !lastWp.IsValid || lastWp.AsVec2.DistanceSquared(engageCenter) > 1.44f)
-                {
-                    WorldPosition newWp = BehaviorSolidWallInfantry.MakeSafeWorldPosition(Mission.Scene, engageCenter, form);
-                    if (newWp.IsValid && newWp.GetNavMesh() != UIntPtr.Zero)
-                    {
-                        form.SetMovementOrder(MovementOrder.MovementOrderMove(newWp));
-                        form.SetFacingOrder(FacingOrder.FacingOrderLookAtDirection(dir));
-                        _playerEngageLastPos[form] = newWp;
-                    }
-                }
+                ApplySinglePlayerEngageWall(form);
             }
 
             if (toRemove != null)
@@ -526,6 +470,99 @@ namespace SolidWallCohesion
                 {
                     _playerEngagingFormations.Remove(toRemove[i]);
                     _playerEngageLastPos.Remove(toRemove[i]);
+                }
+            }
+        }
+
+        private void ApplySinglePlayerEngageWall(Formation form)
+        {
+            if (Mission == null || Mission.Scene == null || form == null || form.CountOfUnits == 0)
+            {
+                return;
+            }
+
+            Formation enemy = form.TargetFormation;
+            if (enemy == null || enemy.CountOfUnits <= 0)
+            {
+                enemy = BehaviorSolidWallInfantry.FindPrimaryEnemyFormation(form);
+            }
+
+            if (enemy == null || enemy.CountOfUnits <= 0)
+            {
+                return;
+            }
+
+            Vec2 myCenter = form.CachedAveragePosition;
+            Vec2 enemyCenter = enemy.CachedAveragePosition;
+            Vec2 toEnemy = enemyCenter - myCenter;
+            float dist = toEnemy.Length;
+            if (dist < 0.05f)
+            {
+                return;
+            }
+
+            Vec2 dir = toEnemy / dist;
+            Vec2 wallFacing = BehaviorSolidWallInfantry.ComputeParallelWallFacing(enemy, dir, dist);
+            float combatGap = GetCachedFormationCombatGap(form);
+
+            // Measure TRUE physical front-rank-to-front-rank gap along parallel wall normal
+            float centerNormalDist = Vec2.DotProduct(enemyCenter - myCenter, wallFacing);
+            float myFrontProj = BehaviorSolidWallInfantry.MeasureFrontProjection(form, wallFacing);
+            float enemyFrontProj = BehaviorSolidWallInfantry.MeasureFrontProjection(enemy, -wallFacing);
+            float trueFrontGap = centerNormalDist - myFrontProj - enemyFrontProj;
+
+            Vec2 relVel = enemy.CachedCurrentVelocity - form.CachedCurrentVelocity;
+            float closingSpeed = Math.Max(0f, -Vec2.DotProduct(relVel, wallFacing));
+            float brakeMargin = Math.Max(0f, Math.Min(1.4f, closingSpeed * 0.45f));
+
+            // Push ONLY when genuine open space exists (> combatGap + 0.55m or brake margin).
+            // If enemy is already at weapon reach, HOLD FIRM — never creep into kissing range even if Engage is spammed!
+            float pushThreshold = combatGap + Math.Max(0.55f, brakeMargin);
+            if (trueFrontGap <= pushThreshold)
+            {
+                WorldPosition curLast;
+                bool hadLast = _playerEngageLastPos.TryGetValue(form, out curLast);
+                bool needPlant = !hadLast || !curLast.IsValid;
+                if (!needPlant)
+                {
+                    float committedAhead = Vec2.DotProduct(curLast.AsVec2 - myCenter, wallFacing);
+                    if (committedAhead > 0.35f || committedAhead < -0.5f)
+                    {
+                        needPlant = true;
+                    }
+                }
+
+                if (needPlant)
+                {
+                    WorldPosition holdWp = BehaviorSolidWallInfantry.MakeSafeWorldPosition(Mission.Scene, myCenter, form);
+                    if (holdWp.IsValid && holdWp.GetNavMesh() != UIntPtr.Zero)
+                    {
+                        form.SetMovementOrder(MovementOrder.MovementOrderMove(holdWp));
+                        form.SetFacingOrder(FacingOrder.FacingOrderLookAtDirection(wallFacing));
+                        _playerEngageLastPos[form] = holdWp;
+                    }
+                }
+                else
+                {
+                    // Still keep facing cleanly parallel so lines never cross into an X
+                    form.SetFacingOrder(FacingOrder.FacingOrderLookAtDirection(wallFacing));
+                }
+                return;
+            }
+
+            float advanceStep = Math.Max(0f, trueFrontGap - combatGap);
+            Vec2 engageCenter = myCenter + wallFacing * advanceStep;
+
+            WorldPosition lastWp;
+            bool hasLast = _playerEngageLastPos.TryGetValue(form, out lastWp);
+            if (!hasLast || !lastWp.IsValid || lastWp.AsVec2.DistanceSquared(engageCenter) > 1.44f)
+            {
+                WorldPosition newWp = BehaviorSolidWallInfantry.MakeSafeWorldPosition(Mission.Scene, engageCenter, form);
+                if (newWp.IsValid && newWp.GetNavMesh() != UIntPtr.Zero)
+                {
+                    form.SetMovementOrder(MovementOrder.MovementOrderMove(newWp));
+                    form.SetFacingOrder(FacingOrder.FacingOrderLookAtDirection(wallFacing));
+                    _playerEngageLastPos[form] = newWp;
                 }
             }
         }
@@ -596,7 +633,9 @@ namespace SolidWallCohesion
                 }
 
                 float lenM = GetLongestPureMeleeReachMeters(a);
-                float effectiveDist = lenM >= 1.50f ? (lenM * 0.72f + 0.20f) : (lenM * 0.85f + 0.15f);
+                // Goldilocks strike sweet-spot: 2.1m spear -> ~1.94m (clear ~1.1m air lane, zero kissing, Rank 1 & Rank 2 both thrust!)
+                // 1.0m sword -> ~1.12m, 2.6m pike -> ~2.35m
+                float effectiveDist = lenM >= 1.50f ? (lenM * 0.82f + 0.22f) : (lenM * 0.90f + 0.22f);
                 strikeDists.Add(effectiveDist);
             }
 
@@ -1387,8 +1426,62 @@ namespace SolidWallCohesion
         }
 
         // =====================================================================
-        // 5. OPTIONAL WIDTH MATCHING & LIVE MORALE BAR HUD
+        // 5. MINIMUM 2-RANK GUARD, OPTIONAL WIDTH MATCHING & LIVE MORALE BAR HUD
         // =====================================================================
+        private void EnforceMinimumTwoRanksAllAIInfantry()
+        {
+            var teams = Mission.Teams;
+            if (teams == null)
+            {
+                return;
+            }
+
+            float now = Mission.CurrentTime;
+            for (int t = 0; t < teams.Count; t++)
+            {
+                Team team = teams[t];
+                if (team == null || !team.IsValid || team.FormationsIncludingEmpty == null)
+                {
+                    continue;
+                }
+
+                var formations = team.FormationsIncludingEmpty;
+                for (int f = 0; f < formations.Count; f++)
+                {
+                    Formation form = formations[f];
+                    if (form == null ||
+                        !form.IsAIControlled ||
+                        form.CountOfUnits < 10 ||
+                        form.QuerySystem == null ||
+                        !form.QuerySystem.IsInfantryFormation)
+                    {
+                        continue;
+                    }
+
+                    ArrangementOrder.ArrangementOrderEnum arr = form.ArrangementOrder.OrderEnum;
+                    if (arr != ArrangementOrder.ArrangementOrderEnum.ShieldWall && arr != ArrangementOrder.ArrangementOrderEnum.Line)
+                    {
+                        continue;
+                    }
+
+                    float maxTwoRankWidth = Math.Max(form.MinimumWidth, form.MaximumWidth * 0.48f);
+                    LineFormation line = form.Arrangement as LineFormation;
+                    bool tooThin = (line != null && line.RankCount < 2) || (form.Width > maxTwoRankWidth + 1.5f);
+
+                    if (tooThin)
+                    {
+                        float lastWChange;
+                        _lastWidthChangeTime.TryGetValue(form, out lastWChange);
+                        if (now - lastWChange >= 2.5f)
+                        {
+                            form.SetFormOrder(FormOrder.FormOrderCustom(maxTwoRankWidth), true);
+                            _lastWidthChangeTime[form] = now;
+                        }
+                    }
+                }
+            }
+        }
+
         private void UpdateFormationWidthMatching()
         {
             var teams = Mission.Teams;
@@ -1442,7 +1535,8 @@ namespace SolidWallCohesion
                     }
 
                     float minW = form.MinimumWidth;
-                    float maxSafeW = Math.Max(minW, form.MaximumWidth * WidthMatchDepthFactor);
+                    float twoRankCap = Math.Max(minW, form.MaximumWidth * 0.48f);
+                    float maxSafeW = Math.Min(twoRankCap, Math.Max(minW, form.MaximumWidth * WidthMatchDepthFactor));
                     float targetW = opposingInfantryWidth;
                     if (targetW < minW) targetW = minW;
                     else if (targetW > maxSafeW) targetW = maxSafeW;
