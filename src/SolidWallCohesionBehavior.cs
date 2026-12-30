@@ -71,6 +71,10 @@ namespace SolidWallCohesion
             new ConcurrentDictionary<Formation, float>();
         private static readonly ConcurrentDictionary<int, byte> AgentWallStatus =
             new ConcurrentDictionary<int, byte>();
+        private static readonly ConcurrentDictionary<int, byte> AgentsBoggedOnWall =
+            new ConcurrentDictionary<int, byte>();
+        private static readonly ConcurrentDictionary<Formation, float> FormationWallBraceStrength =
+            new ConcurrentDictionary<Formation, float>();
 
         private float _postDeployTimer;
         private float _playerEngageTimer;
@@ -151,6 +155,21 @@ namespace SolidWallCohesion
         {
             byte status;
             return AgentWallStatus.TryGetValue(agentIndex, out status) ? status : WallStatusNeutral;
+        }
+
+        internal static bool IsAgentBoggedOnWall(int agentIndex)
+        {
+            return AgentsBoggedOnWall.ContainsKey(agentIndex);
+        }
+
+        internal static float GetFormationWallBraceStrength(Formation form)
+        {
+            if (form == null)
+            {
+                return 0f;
+            }
+            float val;
+            return FormationWallBraceStrength.TryGetValue(form, out val) ? val : 0f;
         }
 
         internal static bool IsFormationCharging(Formation form)
@@ -387,6 +406,7 @@ namespace SolidWallCohesion
                 byte ignored;
                 AgentsInShieldWallMelee.TryRemove(affectedAgent.Index, out ignored);
                 AgentWallStatus.TryRemove(affectedAgent.Index, out ignored);
+                AgentsBoggedOnWall.TryRemove(affectedAgent.Index, out ignored);
             }
         }
 
@@ -415,6 +435,8 @@ namespace SolidWallCohesion
             AgentsInShieldWallMelee.Clear();
             LastFormationMeleeContactTime.Clear();
             AgentWallStatus.Clear();
+            AgentsBoggedOnWall.Clear();
+            FormationWallBraceStrength.Clear();
             _allyWallCount = 0;
             _allyChargingIntoWallCount = 0;
             _enemyWallCount = 0;
@@ -1035,6 +1057,10 @@ namespace SolidWallCohesion
             }
 
             ComputeFormationMainClusters();
+            if (isField && EnableAntiChargeWall)
+            {
+                RefreshFormationWallBraceStrength();
+            }
 
             float allySum = 0f;
             int allyTotal = 0;
@@ -1109,19 +1135,7 @@ namespace SolidWallCohesion
                         }
                     }
                 }
-                byte prevWallStatus;
-                bool hadPrevStatus = AgentWallStatus.TryGetValue(agent.Index, out prevWallStatus);
                 AgentWallStatus[agent.Index] = wallStatus;
-                if (hadPrevStatus && prevWallStatus != wallStatus)
-                {
-                    try
-                    {
-                        agent.UpdateAgentProperties();
-                    }
-                    catch
-                    {
-                    }
-                }
 
                 bool isPlayerSide = agent.Team != null && (agent.Team.IsPlayerTeam || agent.Team.IsPlayerAlly);
                 if (wallStatus == WallStatusBracedShieldWall || wallStatus == WallStatusDisciplinedLine)
@@ -1130,25 +1144,51 @@ namespace SolidWallCohesion
                     else enemyWall++;
                 }
 
-                // Gentle Charge Exhaustion wear: softens morale on reckless Chargers bogged down against an unbroken wall,
-                // capped at WaveringMoraleFloor so they fight and bleed from combat penalties instead of instant mass-routing!
-                if (isField && EnableAntiChargeWall && wallStatus == WallStatusRecklessCharger && ai != null && ChargeExhaustionMoraleShock > 0.01f)
+                // Track whether a Reckless Charger is ACTUALLY bogged down frontally against an intact braced wall
+                // (flankers, mop-up chargers, and 2:1 overwhelming armies are NEVER marked bogged -> ZERO boomerang!)
+                bool wasBogged = AgentsBoggedOnWall.ContainsKey(agent.Index);
+                bool isBogged = false;
+                if (isField && EnableAntiChargeWall && wallStatus == WallStatusRecklessCharger)
                 {
                     int nearbyEnemyWallDefenders = CountNearbyEnemyWallDefenders(agent, 5.5f);
-                    if (nearbyEnemyWallDefenders >= 4)
+                    if (nearbyEnemyWallDefenders >= 3)
                     {
+                        isBogged = true;
+                        AgentsBoggedOnWall[agent.Index] = 1;
+
                         if (isPlayerSide) allyChargeWarn++;
                         else enemyChargeWarn++;
 
-                        float shock = ChargeExhaustionMoraleShock;
-                        if (closeAllies <= 1)
+                        if (ai != null && ChargeExhaustionMoraleShock > 0.01f && ai.Morale > WaveringMoraleFloor)
                         {
-                            shock *= 1.25f;
-                        }
-                        if (ai.Morale > WaveringMoraleFloor)
-                        {
+                            float shock = ChargeExhaustionMoraleShock;
+                            if (closeAllies <= 1)
+                            {
+                                shock *= 1.25f;
+                            }
                             ai.Morale = Math.Max(WaveringMoraleFloor, ai.Morale - shock);
                         }
+                    }
+                    else
+                    {
+                        byte ignored;
+                        AgentsBoggedOnWall.TryRemove(agent.Index, out ignored);
+                    }
+                }
+                else if (wasBogged)
+                {
+                    byte ignored;
+                    AgentsBoggedOnWall.TryRemove(agent.Index, out ignored);
+                }
+
+                if (wasBogged != isBogged)
+                {
+                    try
+                    {
+                        agent.UpdateAgentProperties();
+                    }
+                    catch
+                    {
                     }
                 }
 
@@ -1304,7 +1344,8 @@ namespace SolidWallCohesion
                 }
 
                 byte st = GetAgentWallStatus(enemy.Index);
-                if (st == WallStatusBracedShieldWall || st == WallStatusDisciplinedLine)
+                if ((st == WallStatusBracedShieldWall || st == WallStatusDisciplinedLine) &&
+                    GetFormationWallBraceStrength(enemy.Formation) >= 0.20f)
                 {
                     // Check if charger is in front of this defender's wall (flankers from rear do NOT suffer frontal wall shock!)
                     Vec2 wallDir = enemy.Formation != null && enemy.Formation.Direction.LengthSquared > 0.01f
@@ -1323,6 +1364,98 @@ namespace SolidWallCohesion
             }
 
             return count;
+        }
+
+        private void RefreshFormationWallBraceStrength()
+        {
+            var teams = Mission.Teams;
+            if (teams == null)
+            {
+                return;
+            }
+
+            for (int t = 0; t < teams.Count; t++)
+            {
+                Team team = teams[t];
+                if (team == null || !team.IsValid || team.FormationsIncludingEmpty == null)
+                {
+                    continue;
+                }
+
+                var forms = team.FormationsIncludingEmpty;
+                for (int f = 0; f < forms.Count; f++)
+                {
+                    Formation form = forms[f];
+                    if (form == null || form.QuerySystem == null || !form.QuerySystem.IsInfantryFormation)
+                    {
+                        continue;
+                    }
+
+                    int myCount = form.CountOfUnits;
+                    if (myCount < 10)
+                    {
+                        FormationWallBraceStrength[form] = 0f;
+                        continue;
+                    }
+
+                    // 1. Thin-wall size scaling: 10..19 men ramps up smoothly; 20+ men = full depth
+                    float sizeScale = myCount >= 20 ? 1.0f : Math.Max(0.15f, (myCount - 8.0f) / 12.0f);
+
+                    // 2. Mass/Numbers Pressure Scaling:
+                    //    Compare friendly infantry within 35m vs opposing infantry within 45m.
+                    //    - Equal fight (<= 1.25x enemy): 100% Wall Brace!
+                    //    - Outnumbered (1.25x .. 1.90x): wall brace gradually buckles under weight of numbers.
+                    //    - Overwhelmed (>= 1.90x, e.g. 150 vs 300): 0% Wall Brace (sheer mass breaks the wall cleanly!).
+                    Vec2 myPos = form.CachedAveragePosition;
+                    int friendlyInf = 0;
+                    int enemyInf = 0;
+
+                    for (int ot = 0; ot < teams.Count; ot++)
+                    {
+                        Team otherTeam = teams[ot];
+                        if (otherTeam == null || !otherTeam.IsValid || otherTeam.FormationsIncludingEmpty == null)
+                        {
+                            continue;
+                        }
+
+                        bool isAlly = otherTeam.Side == team.Side;
+                        float maxDistSq = isAlly ? (35.0f * 35.0f) : (48.0f * 48.0f);
+                        var oForms = otherTeam.FormationsIncludingEmpty;
+                        for (int of = 0; of < oForms.Count; of++)
+                        {
+                            Formation oform = oForms[of];
+                            if (oform == null || oform.CountOfUnits <= 0 || oform.QuerySystem == null || !oform.QuerySystem.IsInfantryFormation)
+                            {
+                                continue;
+                            }
+                            if (myPos.DistanceSquared(oform.CachedAveragePosition) <= maxDistSq)
+                            {
+                                if (isAlly) friendlyInf += oform.CountOfUnits;
+                                else enemyInf += oform.CountOfUnits;
+                            }
+                        }
+                    }
+
+                    if (friendlyInf < myCount) friendlyInf = myCount;
+                    float pressureRatio = enemyInf / (float)Math.Max(1, friendlyInf);
+
+                    float pressureScale;
+                    if (pressureRatio <= 1.25f)
+                    {
+                        pressureScale = 1.0f;
+                    }
+                    else if (pressureRatio >= 1.90f)
+                    {
+                        pressureScale = 0.0f;
+                    }
+                    else
+                    {
+                        pressureScale = 1.0f - ((pressureRatio - 1.25f) / 0.65f);
+                    }
+
+                    FormationWallBraceStrength[form] = sizeScale * pressureScale;
+                }
+            }
         }
 
         private void ComputeFormationMainClusters()

@@ -43,9 +43,9 @@ namespace SolidWallCohesion
 
         // 5. Anti-Charge Wall Superiority (v3.5)
         private bool _enableAntiChargeWall = true;
-        private int _wallFrontalDamageReduction = 35;
-        private int _wallCounterDamageBonus = 35;
-        private int _wallKnockbackChance = 50;
+        private int _wallFrontalDamageReduction = 20;
+        private int _wallCounterDamageBonus = 20;
+        private int _wallKnockbackChance = 32;
         private float _chargeExhaustionMoraleShock = 0.6f;
         private bool _enableAntiWrapWidthBrace = true;
 
@@ -298,7 +298,7 @@ namespace SolidWallCohesion
             set { if (_enableAntiChargeWall != value) { _enableAntiChargeWall = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyInteger("Wall Frontal Brace Mitigation (%)", 0, 65, "0'%'", HintText = "Melee damage reduced when a reckless Charger hits a braced disciplined wall from the front (+7% extra in Shield Wall/Square/Circle).", Order = 1, RequireRestart = false)]
+        [SettingPropertyInteger("Wall Frontal Brace Mitigation (%)", 0, 50, "0'%'", HintText = "Base melee damage reduced when a reckless Charger hits a braced wall frontally (+5% extra in Shield Wall). Scales down to 0% if the wall is outnumbered 2:1!", Order = 1, RequireRestart = false)]
         [SettingPropertyGroup("5. Anti-Charge Wall Realism", GroupOrder = 4)]
         public int WallFrontalDamageReduction
         {
@@ -306,7 +306,7 @@ namespace SolidWallCohesion
             set { if (_wallFrontalDamageReduction != value) { _wallFrontalDamageReduction = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyInteger("Wall Counter-Strike Bonus (%)", 0, 75, "0'%'", HintText = "Extra melee damage dealt by a disciplined wall soldier striking a reckless Charger (+10% extra with spears/polearms).", Order = 2, RequireRestart = false)]
+        [SettingPropertyInteger("Wall Counter-Strike Bonus (%)", 0, 50, "0'%'", HintText = "Base extra melee damage dealt by a braced wall soldier striking a reckless Charger (+8% extra with spears/polearms). Scales down to 0% if outnumbered 2:1!", Order = 2, RequireRestart = false)]
         [SettingPropertyGroup("5. Anti-Charge Wall Realism", GroupOrder = 4)]
         public int WallCounterDamageBonus
         {
@@ -314,7 +314,7 @@ namespace SolidWallCohesion
             set { if (_wallCounterDamageBonus != value) { _wallCounterDamageBonus = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyInteger("Wall Anti-Charge Knockback (%)", 0, 100, "0'%'", HintText = "Chance a solid strike from a disciplined wall physically knocks back a reckless Charger (+15% with spears/polearms).", Order = 3, RequireRestart = false)]
+        [SettingPropertyInteger("Wall Anti-Charge Knockback (%)", 0, 80, "0'%'", HintText = "Base chance a solid strike from a braced wall knocks back a reckless Charger (+10% with spears/polearms). Scales down when outnumbered!", Order = 3, RequireRestart = false)]
         [SettingPropertyGroup("5. Anti-Charge Wall Realism", GroupOrder = 4)]
         public int WallKnockbackChance
         {

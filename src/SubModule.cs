@@ -512,17 +512,18 @@ namespace SolidWallCohesion
                     return;
                 }
 
-                // Check live Wall Discipline status (v3.5 Anti-Charge Wall Superiority)
+                // Check live Wall Discipline status (v3.5.3 Anti-Charge Wall Superiority — ZERO boomerang!)
                 bool antiChargeOn = cfg == null || cfg.EnableAntiChargeWall;
                 byte wallStatus = antiChargeOn ? SolidWallCohesionBehavior.GetAgentWallStatus(agent.Index) : SolidWallCohesionBehavior.WallStatusNeutral;
 
-                if (wallStatus == SolidWallCohesionBehavior.WallStatusRecklessCharger)
+                // Disorder penalty ONLY applies to reckless chargers ACTUALLY bogged down frontally against an intact braced wall!
+                // Flankers, archer-chasers, mop-up chargers, and 2:1 overwhelming armies suffer ZERO penalty!
+                if (antiChargeOn && SolidWallCohesionBehavior.IsAgentBoggedOnWall(agent.Index))
                 {
-                    // Reckless Charger Disorder Penalty: sprinting in an unorganized mob leaves defensive openings!
-                    agentDrivenProperties.AiDefendWithShieldDecisionChanceValue *= 0.72f;
-                    agentDrivenProperties.AiAttackingShieldDefenseChance *= 0.75f;
-                    agentDrivenProperties.AiParryDecisionChangeValue *= 0.75f;
-                    agentDrivenProperties.AIAttackOnParryChance *= 0.75f;
+                    agentDrivenProperties.AiDefendWithShieldDecisionChanceValue *= 0.85f;
+                    agentDrivenProperties.AiAttackingShieldDefenseChance *= 0.85f;
+                    agentDrivenProperties.AiParryDecisionChangeValue *= 0.85f;
+                    agentDrivenProperties.AIAttackOnParryChance *= 0.85f;
                     return;
                 }
 
@@ -789,31 +790,39 @@ namespace SolidWallCohesion
                 // CASE A: Reckless Charger attacking a Disciplined Wall
                 if (atkIsCharger && vicIsWall)
                 {
+                    float braceScale = SolidWallCohesionBehavior.GetFormationWallBraceStrength(victim.Formation);
+                    if (braceScale <= 0.05f)
+                    {
+                        return;
+                    }
+
                     // Check frontal arc! Side/rear flanks (dot < 0.20) BYPASS the frontal wall brace!
                     if (!IsFrontalAttackAgainstWall(attacker, victim))
                     {
                         return;
                     }
 
-                    // If blocked by the braced wall's shield -> strong weapon bounce/recoil on charger!
+                    // If blocked by the braced wall's shield -> weapon recoil scaled by brace strength
                     if (collisionData.AttackBlockedWithShield)
                     {
-                        if (b.AttackerStunPeriod < 0.35f)
+                        float recoil = 0.30f * braceScale;
+                        if (b.AttackerStunPeriod < recoil)
                         {
-                            b.AttackerStunPeriod = 0.35f;
+                            b.AttackerStunPeriod = recoil;
                         }
                         return;
                     }
 
                     if (b.InflictedDamage > 0)
                     {
-                        int redPct = cfg != null ? cfg.WallFrontalDamageReduction : 35;
+                        float redPct = cfg != null ? cfg.WallFrontalDamageReduction : 20;
                         if (vicStatus == SolidWallCohesionBehavior.WallStatusBracedShieldWall)
                         {
-                            redPct += 7; // Extra interlocked shield brace bonus
+                            redPct += 5.0f; // Extra interlocked shield brace bonus
                         }
-                        if (redPct > 72) redPct = 72;
-                        if (redPct < 0) redPct = 0;
+                        redPct *= braceScale;
+                        if (redPct > 55.0f) redPct = 55.0f;
+                        if (redPct < 0.0f) redPct = 0.0f;
 
                         float mult = (100.0f - redPct) / 100.0f;
                         int newDmg = (int)Math.Round(b.InflictedDamage * mult);
@@ -822,13 +831,13 @@ namespace SolidWallCohesion
                         b.InflictedDamage = newDmg;
                         combatLogData.InflictedDamage = newDmg;
 
-                        // Glancing hits off a braced wall do not interrupt the defender's own thrust!
-                        if (newDmg <= 14)
+                        // Glancing hits off a strong intact wall do not interrupt the defender's own thrust!
+                        if (braceScale >= 0.50f && newDmg <= 10)
                         {
                             b.BlowFlag |= BlowFlags.ShrugOff;
-                            if (b.AttackerStunPeriod < 0.22f)
+                            if (b.AttackerStunPeriod < 0.18f)
                             {
-                                b.AttackerStunPeriod = 0.22f;
+                                b.AttackerStunPeriod = 0.18f;
                             }
                         }
                     }
@@ -838,6 +847,12 @@ namespace SolidWallCohesion
                 // CASE B: Disciplined Wall striking a Reckless Charger rushing onto their blades/spears
                 if (atkIsWall && vicIsCharger && !collisionData.AttackBlockedWithShield && b.InflictedDamage > 0)
                 {
+                    float braceScale = SolidWallCohesionBehavior.GetFormationWallBraceStrength(attacker.Formation);
+                    if (braceScale <= 0.05f)
+                    {
+                        return;
+                    }
+
                     // Wall soldier must be facing the incoming charger frontally
                     if (!IsFrontalAttackAgainstWall(victim, attacker))
                     {
@@ -848,12 +863,13 @@ namespace SolidWallCohesion
                                      b.WeaponRecord.WeaponClass == WeaponClass.TwoHandedPolearm ||
                                      b.WeaponRecord.WeaponClass == WeaponClass.LowGripPolearm;
 
-                    int bonusPct = cfg != null ? cfg.WallCounterDamageBonus : 35;
+                    float bonusPct = cfg != null ? cfg.WallCounterDamageBonus : 20;
                     if (isPolearm)
                     {
-                        bonusPct += 10; // Spears/pikes shred reckless frontal charges!
+                        bonusPct += 8.0f; // Spears/pikes counter reckless frontal charges!
                     }
-                    if (bonusPct < 0) bonusPct = 0;
+                    bonusPct *= braceScale;
+                    if (bonusPct < 0.0f) bonusPct = 0.0f;
 
                     float mult = (100.0f + bonusPct) / 100.0f;
                     int newDmg = (int)Math.Round(b.InflictedDamage * mult);
@@ -862,13 +878,14 @@ namespace SolidWallCohesion
                     b.InflictedDamage = newDmg;
                     combatLogData.InflictedDamage = newDmg;
 
-                    // Physical Knockback & Stagger stops reckless chargers from shoving through the shield wall!
-                    int kbChance = cfg != null ? cfg.WallKnockbackChance : 50;
+                    // Physical Knockback & Stagger stops reckless chargers from shoving through an intact shield wall!
+                    float kbBase = cfg != null ? cfg.WallKnockbackChance : 32;
                     if (isPolearm)
                     {
-                        kbChance += 15;
+                        kbBase += 10.0f;
                     }
-                    if (kbChance > 100) kbChance = 100;
+                    int kbChance = (int)Math.Round(kbBase * braceScale);
+                    if (kbChance > 85) kbChance = 85;
 
                     if (newDmg >= 12 && kbChance > 0)
                     {
@@ -880,9 +897,9 @@ namespace SolidWallCohesion
                         if (roll < kbChance)
                         {
                             b.BlowFlag |= BlowFlags.KnockBack;
-                            if (b.DefenderStunPeriod < 0.35f)
+                            if (b.DefenderStunPeriod < 0.28f)
                             {
-                                b.DefenderStunPeriod = 0.35f;
+                                b.DefenderStunPeriod = 0.28f;
                             }
                         }
                     }
@@ -890,7 +907,7 @@ namespace SolidWallCohesion
                     // Mild morale wear on reckless chargers taking solid counter-hits (floor 20 so casualties, not instant panic, cause routs)
                     if (victim.CommonAIComponent != null && !victim.IsMainAgent && newDmg >= 12 && victim.CommonAIComponent.Morale > 20.0f)
                     {
-                        victim.CommonAIComponent.Morale = Math.Max(20.0f, victim.CommonAIComponent.Morale - 1.0f);
+                        victim.CommonAIComponent.Morale = Math.Max(20.0f, victim.CommonAIComponent.Morale - (1.0f * braceScale));
                     }
                 }
             }
