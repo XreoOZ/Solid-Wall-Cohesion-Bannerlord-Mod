@@ -49,6 +49,7 @@ namespace SolidWallCohesion
         private float _chargeExhaustionMoraleShock = 0.6f;
         private bool _enableAntiWrapWidthBrace = true;
         private bool _enableOrganicWaveFrontline = true;
+        private bool _enableDisadvantageAntiBait = true;
 
         private float _closeCohesionRadius = 3.0f;
         private float _supportRadius = 10.0f;
@@ -345,6 +346,14 @@ namespace SolidWallCohesion
         {
             get { return _enableOrganicWaveFrontline; }
             set { if (_enableOrganicWaveFrontline != value) { _enableOrganicWaveFrontline = value; OnPropertyChanged(); } }
+        }
+
+        [SettingPropertyBool("Outnumbered AI: Refuse FallBack Bait", HintText = "When AI infantry is at a clear power disadvantage (fewer/weaker troops), it refuses to blindly chase a superior enemy who uses FallBack to bait them — holding ground in Shield Wall instead (unless forced by missile fire). When AI has the advantage, it presses live with zero hesitation!", Order = 7, RequireRestart = false)]
+        [SettingPropertyGroup("5. Anti-Charge Wall Realism", GroupOrder = 4)]
+        public bool EnableDisadvantageAntiBait
+        {
+            get { return _enableDisadvantageAntiBait; }
+            set { if (_enableDisadvantageAntiBait != value) { _enableDisadvantageAntiBait = value; OnPropertyChanged(); } }
         }
     }
 }

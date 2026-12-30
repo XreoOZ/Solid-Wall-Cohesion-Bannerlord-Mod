@@ -73,6 +73,7 @@ namespace SolidWallCohesion
         private static float ShieldWallRangedTriggerDist { get { return Cfg != null ? Cfg.ShieldWallRangedTriggerDist : 140.0f; } }
         private static bool EnableAntiWrapWidthBrace { get { return Cfg == null || Cfg.EnableAntiWrapWidthBrace; } }
         private static bool EnableOrganicWaveFrontline { get { return Cfg == null || Cfg.EnableOrganicWaveFrontline; } }
+        private static bool EnableDisadvantageAntiBait { get { return Cfg == null || Cfg.EnableDisadvantageAntiBait; } }
 
         public override TextObject GetBehaviorString()
         {
@@ -462,9 +463,30 @@ namespace SolidWallCohesion
             float enemyFrontProj = MeasureCorridorFrontProjection(target, myCenter, -wallFacing, Math.Max(10.0f, Formation.Width * 0.5f + 5.0f));
             float trueFrontGap = centerNormalDist - myFrontProj - enemyFrontProj;
 
-            // Detect if the opposing formation is genuinely backing away (ignore knockback jitter when already in melee!)
+            // Detect if the opposing formation is genuinely backing away (e.g. FallBack baiting or kiting)
             float enemyAwaySpeed = Vec2.DotProduct(target.CachedCurrentVelocity, wallFacing);
-            bool enemyBackingUp = enemyAwaySpeed > 0.45f && trueFrontGap > combatGap;
+            float allyAdvantageRatio = SolidWallCohesionBehavior.GetFormationPowerAdvantageRatio(Formation);
+            bool atClearDisadvantage = EnableDisadvantageAntiBait && allyAdvantageRatio < 0.80f;
+            bool takingActualMissileFire = SolidWallCohesionBehavior.IsFormationUnderMissileThreat(Formation, now) ||
+                                           Formation.QuerySystem.HasRecentlyTakenRangedDamage;
+
+            // OUTNUMBERED / WEAKER AI ANTI-BAIT DISCIPLINE:
+            // If we are at a clear power disadvantage (< 0.80x enemy power) and the superior enemy uses FallBack
+            // to lure us forward, DO NOT blindly chase the bait! Hold ground in braced Shield Wall (unless forced by arrows).
+            // Conversely, when we have the ADVANTAGE (>= 0.80x), press live with ZERO hesitation!
+            if (atClearDisadvantage && !takingActualMissileFire && enemyAwaySpeed > 0.35f && trueFrontGap >= 1.2f && trueFrontGap <= 30.0f)
+            {
+                _isHoldingShieldWall = true;
+                if (!_lastCommittedMovePos.IsValid || _lastCommittedMovePos.AsVec2.DistanceSquared(myCenter) > 4.0f)
+                {
+                    _lastCommittedMovePos = MakeSafeWorldPosition(Mission.Current.Scene, myCenter, Formation);
+                }
+                CurrentOrder = MovementOrder.MovementOrderMove(_lastCommittedMovePos);
+                CurrentFacingOrder = FacingOrder.FacingOrderLookAtDirection(wallFacing);
+                return;
+            }
+
+            bool enemyBackingUp = !atClearDisadvantage && enemyAwaySpeed > 0.45f && trueFrontGap > combatGap;
 
             Vec2 relVel = target.CachedCurrentVelocity - Formation.CachedCurrentVelocity;
             float closingSpeed = Math.Max(0f, -Vec2.DotProduct(relVel, wallFacing));

@@ -76,6 +76,8 @@ namespace SolidWallCohesion
             new ConcurrentDictionary<int, byte>();
         private static readonly ConcurrentDictionary<Formation, float> FormationWallBraceStrength =
             new ConcurrentDictionary<Formation, float>();
+        private static readonly ConcurrentDictionary<Formation, float> FormationAllyToEnemyPowerRatio =
+            new ConcurrentDictionary<Formation, float>();
 
         private float _postDeployTimer;
         private float _playerEngageTimer;
@@ -171,6 +173,20 @@ namespace SolidWallCohesion
             }
             float val;
             return FormationWallBraceStrength.TryGetValue(form, out val) ? val : 0f;
+        }
+
+        /// <summary>
+        /// Returns local FriendlyMeleePower / EnemyMeleePower for this formation (width-aware for 20v20 up to 1000-man battles).
+        /// >= 1.0 means this formation has equal or superior power; &lt; 0.80 means clear tactical disadvantage.
+        /// </summary>
+        internal static float GetFormationPowerAdvantageRatio(Formation form)
+        {
+            if (form == null)
+            {
+                return 1.0f;
+            }
+            float val;
+            return FormationAllyToEnemyPowerRatio.TryGetValue(form, out val) ? val : 1.0f;
         }
 
         internal static bool IsFormationCharging(Formation form)
@@ -438,6 +454,7 @@ namespace SolidWallCohesion
             AgentWallStatus.Clear();
             AgentsBoggedOnWall.Clear();
             FormationWallBraceStrength.Clear();
+            FormationAllyToEnemyPowerRatio.Clear();
             _allyWallCount = 0;
             _allyChargingIntoWallCount = 0;
             _enemyWallCount = 0;
@@ -1067,7 +1084,7 @@ namespace SolidWallCohesion
             }
 
             ComputeFormationMainClusters();
-            if (isField && EnableAntiChargeWall)
+            if (isField)
             {
                 RefreshFormationWallBraceStrength();
             }
@@ -1405,20 +1422,14 @@ namespace SolidWallCohesion
                     }
 
                     int myCount = form.CountOfUnits;
-                    if (myCount < 10)
-                    {
-                        FormationWallBraceStrength[form] = 0f;
-                        continue;
-                    }
 
                     // 1. Thin-wall size scaling: 10..19 men scales gently; 20+ men = full depth
-                    float sizeScale = myCount >= 20 ? 1.0f : Math.Max(0.25f, (myCount - 6.0f) / 14.0f);
+                    float sizeScale = myCount < 10 ? 0f : (myCount >= 20 ? 1.0f : Math.Max(0.25f, (myCount - 6.0f) / 14.0f));
 
-                    // 2. Power-Weighted Scaling (Count x Troop Quality / Level via FormationMeleeFightingPower):
-                    //    - 150 Tier 5-6 Elites vs 300 Tier 1-2 Peasants -> Elites have equal/higher Power -> FULL 100% Wall Brace!
-                    //    - 150 Equal Troops vs 300 Equal Troops (2:1 Power) -> Wall Brace softens to ~55% (still helps & makes them bleed, never auto-zeros!)
-                    //    - 150 Peasants vs 300 Elites (3:1+ Power) -> Wall buckles down to 25% under superior skill & mass!
+                    // 2. Width-Aware Power-Weighted Scaling (Count x Troop Quality / Level via FormationMeleeFightingPower):
+                    //    Dynamically expands scan radius by formation widths so it works seamlessly from 20v20 up to 500v500+ grand battles!
                     Vec2 myPos = form.CachedAveragePosition;
+                    float myW = Math.Max(0f, form.Width);
                     float friendlyPower = 0f;
                     float enemyPower = 0f;
 
@@ -1431,7 +1442,7 @@ namespace SolidWallCohesion
                         }
 
                         bool isAlly = otherTeam.Side == team.Side;
-                        float maxDistSq = isAlly ? (35.0f * 35.0f) : (48.0f * 48.0f);
+                        float baseDist = isAlly ? 35.0f : 48.0f;
                         var oForms = otherTeam.FormationsIncludingEmpty;
                         for (int of = 0; of < oForms.Count; of++)
                         {
@@ -1440,7 +1451,8 @@ namespace SolidWallCohesion
                             {
                                 continue;
                             }
-                            if (myPos.DistanceSquared(oform.CachedAveragePosition) <= maxDistSq)
+                            float dynDist = baseDist + (myW + Math.Max(0f, oform.Width)) * 0.35f;
+                            if (myPos.DistanceSquared(oform.CachedAveragePosition) <= dynDist * dynDist)
                             {
                                 float fp = oform.QuerySystem.FormationMeleeFightingPower;
                                 if (fp <= 0.1f) fp = oform.QuerySystem.FormationPower;
@@ -1456,6 +1468,9 @@ namespace SolidWallCohesion
                     if (ownPower <= 0.1f) ownPower = form.QuerySystem.FormationPower;
                     if (ownPower <= 0.1f) ownPower = myCount;
                     if (friendlyPower < ownPower) friendlyPower = ownPower;
+
+                    // Store Ally/Enemy advantage ratio for AI anti-bait hesitation (e.g. < 0.80 = outnumbered/weaker)
+                    FormationAllyToEnemyPowerRatio[form] = enemyPower > 0.1f ? (friendlyPower / enemyPower) : 2.0f;
 
                     float powerRatio = enemyPower / Math.Max(1.0f, friendlyPower);
 
@@ -1474,7 +1489,7 @@ namespace SolidWallCohesion
                         pressureScale = 1.0f - 0.75f * ((powerRatio - 1.25f) / 1.50f);
                     }
 
-                    FormationWallBraceStrength[form] = sizeScale * pressureScale;
+                    FormationWallBraceStrength[form] = EnableAntiChargeWall ? (sizeScale * pressureScale) : 0f;
                 }
             }
         }
