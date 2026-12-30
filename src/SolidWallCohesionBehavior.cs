@@ -18,7 +18,7 @@ namespace SolidWallCohesion
         private const float WidthSyncInterval = 2.00f;
 
         private const float OverwhelmMoraleShock = 18.0f;
-        private const float MaxProjectileHoldSeconds = 12.0f;
+        private const float MaxProjectileHoldSeconds = 30.0f;
 
         private static ModSettings Cfg
         {
@@ -364,13 +364,13 @@ namespace SolidWallCohesion
             Vec2 myPos = form.QuerySystem.AverageAllyPosition;
             float closestEnemyDist = GetClosestEnemyDistance(form.Team.Side, myPos);
 
-            // Jika musuh sudah terlalu dekat (< 18m), wajib melee
-            if (closestEnemyDist <= 18.0f || closestEnemyDist > 34.0f)
+            // Jika musuh sudah sangat dekat (<= 12m), wajib melee
+            if (closestEnemyDist <= 12.0f || closestEnemyDist > 38.0f)
             {
                 return false;
             }
 
-            // Jarak efektif javelin (18m - 34m): mulai hold di >= 12% thrown ammo, lepas di < 4%
+            // Jarak efektif javelin (12m - 38m): mulai hold di >= 12% thrown ammo, lepas di < 4%
             int thrownThresholdPct = alreadyHolding ? 4 : 12;
             if (HasThrownAmmoPercentage(form, thrownThresholdPct))
             {
@@ -547,6 +547,29 @@ namespace SolidWallCohesion
                 if (!agent.CanBeAssignedForScriptedMovement())
                 {
                     continue;
+                }
+
+                // Jangan biarkan barisan depan keterik maju sendiri meninggalkan barisan belakang saat lawan FallBack!
+                if (EnableRegroupPullBack &&
+                    orderEnum != MovementOrder.MovementOrderEnum.Charge &&
+                    orderEnum != MovementOrder.MovementOrderEnum.ChargeToTarget &&
+                    form.OrderPositionIsValid)
+                {
+                    WorldPosition slotPos = form.GetOrderPositionOfUnit(agent);
+                    if (slotPos.IsValid && agent.Position.AsVec2.DistanceSquared(slotPos.AsVec2) > 6.25f)
+                    {
+                        ReleaseScriptedIfNeeded(agent);
+                        if (!_targetDisabledAgents.Contains(agent.Index))
+                        {
+                            agent.SetAutomaticTargetSelection(false);
+                            _targetDisabledAgents.Add(agent.Index);
+                        }
+                        if (agent.GetTargetAgent() != null)
+                        {
+                            agent.InvalidateTargetAgent();
+                        }
+                        continue;
+                    }
                 }
 
                 // Sesuaikan jarak gap dengan panjang senjata yang sedang dipegang (agar pedang pendek tetap bisa mukul & spear tetap di jarak tusuk!)
