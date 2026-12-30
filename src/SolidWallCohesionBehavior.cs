@@ -246,6 +246,23 @@ namespace SolidWallCohesion
             return form != null && WithdrawingFormations.ContainsKey(form);
         }
 
+        internal static void OnFormationDelegatedToAI(Formation form)
+        {
+            if (form == null || form.QuerySystem == null)
+            {
+                return;
+            }
+            byte ignoredManual;
+            UserManuallyDisabledSkirmish.TryRemove(form, out ignoredManual);
+            float ignoredTime;
+            SkirmishDisabledAtTime.TryRemove(form, out ignoredTime);
+            if ((EnableAIArcherAutoSkirmish && form.QuerySystem.IsRangedFormation && FormationHasRangedAmmo(form)) ||
+                (EnableInfantryAutoSkirmish && form.QuerySystem.IsInfantryFormation && BehaviorSolidWallInfantry.HasThrownAmmoRemaining(form)))
+            {
+                SetFormationSkirmishing(form, true);
+            }
+        }
+
         internal static void SetFormationSkirmishingManual(Formation form, bool enabled)
         {
             if (form == null)
@@ -558,6 +575,8 @@ namespace SolidWallCohesion
                         !IsLooseOrScatter(form))
                     {
                         _playerEngagingFormations.Add(form);
+                        _playerClashAnchored.Remove(form);
+                        _playerEngageLastPos.Remove(form);
                         // Apply IMMEDIATELY on the exact same frame (0ms delay) so spamming Engage
                         // never lets Vanilla Advance creep forward into kissing range!
                         ApplySinglePlayerEngageWall(form);
@@ -1018,48 +1037,29 @@ namespace SolidWallCohesion
                 }
             }
 
-            // MELEE ANCHOR LOCK FOR PLAYER ENGAGE:
-            // Only anchor once melee hits have ACTUALLY landed (recentMeleeHit) AND soldiers are within 1.65m!
-            // Prevents premature dead-freezing at 3.4m while staring at the enemy.
-            // If space opens ahead (trueFrontGap > combatGap + 0.25m), creep forward incrementally (NEVER backward!).
+            // MELEE ANCHOR TRACKING FOR PLAYER ENGAGE:
+            // Only freezes FACING (prevents X-crossing during clash) — NEVER dead-freezes forward movement
+            // when only 2 soldiers touched in the center while the rest of the wall is still 2-3m away!
             bool recentMeleeHit = (now - GetLastFormationMeleeContactTime(form)) <= 2.5f;
             bool hasContact = recentMeleeHit && BehaviorSolidWallInfantry.HasActiveFrontlineContact(form, 1.65f);
             if (hasContact)
             {
                 _playerClashLastContact[form] = now;
-                if (!_playerClashAnchored.Contains(form))
-                {
-                    _playerClashAnchored.Add(form);
-                    WorldPosition anchorWp = BehaviorSolidWallInfantry.MakeSafeWorldPosition(Mission.Scene, myCenter, form);
-                    if (anchorWp.IsValid && anchorWp.GetNavMesh() != UIntPtr.Zero)
-                    {
-                        form.SetMovementOrder(MovementOrder.MovementOrderMove(anchorWp));
-                        _playerEngageLastPos[form] = anchorWp;
-                    }
-                }
-                else if (trueFrontGap > combatGap + 0.25f)
-                {
-                    float creepStep = Math.Min(0.75f, trueFrontGap - combatGap);
-                    WorldPosition baseWp;
-                    Vec2 basePos = (_playerEngageLastPos.TryGetValue(form, out baseWp) && baseWp.IsValid) ? baseWp.AsVec2 : myCenter;
-                    WorldPosition creepWp = BehaviorSolidWallInfantry.MakeSafeWorldPosition(Mission.Scene, basePos + wallFacing * creepStep, form);
-                    if (creepWp.IsValid && creepWp.GetNavMesh() != UIntPtr.Zero)
-                    {
-                        form.SetMovementOrder(MovementOrder.MovementOrderMove(creepWp));
-                        _playerEngageLastPos[form] = creepWp;
-                    }
-                }
-                return;
+                _playerClashAnchored.Add(form);
             }
             else if (_playerClashAnchored.Contains(form))
             {
                 float lastC;
                 _playerClashLastContact.TryGetValue(form, out lastC);
-                if ((now - lastC) < 1.5f && trueFrontGap <= combatGap + 0.85f)
+                if ((now - lastC) >= 1.5f || trueFrontGap > combatGap + 0.85f)
                 {
-                    return;
+                    _playerClashAnchored.Remove(form);
                 }
-                _playerClashAnchored.Remove(form);
+            }
+
+            if (_playerClashAnchored.Contains(form) && form.Direction.IsValid && form.Direction.LengthSquared > 0.01f)
+            {
+                wallFacing = form.Direction.Normalized();
             }
 
             // Detect if the enemy is genuinely backing away (ignore knockback/shuffle jitter when already chest-to-chest!)
@@ -1145,7 +1145,7 @@ namespace SolidWallCohesion
             else if (trueFrontGap <= 5.0f && !enemyBackingUp)
             {
                 // Steady Shield Wall press rank-by-rank (never surge past the enemy line like Charge!)
-                advanceStep = Math.Min(1.5f, advanceStep);
+                advanceStep = Math.Min(1.2f, advanceStep);
             }
 
             Vec2 engageCenter = myCenter + wallFacing * advanceStep;
@@ -1247,7 +1247,7 @@ namespace SolidWallCohesion
                 //  - 1.6m short spear -> ~1.08m
                 //  - 1.0m sword -> ~0.88m (crisp close melee clash, zero air-swinging!)
                 //  - 2.6m pike -> ~1.68m
-                float effectiveDist = lenM >= 1.50f ? (lenM * 0.60f + 0.12f) : (lenM * 0.72f + 0.12f);
+                float effectiveDist = lenM >= 1.50f ? (lenM * 0.45f + 0.15f) : (lenM * 0.50f + 0.15f);
                 strikeDists.Add(effectiveDist);
             }
 

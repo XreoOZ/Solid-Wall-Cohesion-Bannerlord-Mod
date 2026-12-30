@@ -541,18 +541,8 @@ namespace SolidWallCohesion
                 }
             }
 
-            if (_clashAnchored)
-            {
-                _isHoldingShieldWall = true;
-                if (!_lastCommittedMovePos.IsValid)
-                {
-                    _lastCommittedMovePos = MakeSafeWorldPosition(Mission.Current.Scene, myCenter, Formation);
-                }
-                CurrentOrder = MovementOrder.MovementOrderMove(_lastCommittedMovePos);
-                Vec2 frozenFacing = _lastCommittedFacing.IsValid ? _lastCommittedFacing : dirToEnemy;
-                CurrentFacingOrder = FacingOrder.FacingOrderLookAtDirection(frozenFacing);
-                return;
-            }
+            // (Tactical withdrawal above runs before EngageLine; _clashAnchored now freezes FACING ONLY —
+            //  never dead-freezes forward movement while the rest of the wall is still 2-3m away!)
 
             // =================================================================
             // COORDINATED FLANK-WING LOGIC (SMALL REGIMENTS NEVER SUICIDE AHEAD!)
@@ -729,7 +719,11 @@ namespace SolidWallCohesion
             // ACYCLIC PARALLEL WALL ALIGNMENT (ZERO MUTUAL-ROTATION "X" CROSSING!):
             // Only the subordinate/smaller/AI wall snaps parallel to the larger/player anchor wall,
             // preventing two walls from chasing each other's facing into an X!
-            Vec2 wallFacing = ComputeAcyclicWallFacing(Formation, target, dirToEnemy, centerDist);
+            // While _clashAnchored, freeze wallFacing completely so contact never rotates the line into an X,
+            // while still allowing the wall to creep forward until the entire front rank connects!
+            Vec2 wallFacing = (_clashAnchored && _lastCommittedFacing.IsValid)
+                ? _lastCommittedFacing
+                : ComputeAcyclicWallFacing(Formation, target, dirToEnemy, centerDist);
 
             // CORRIDOR-FILTERED FRONT PROJECTION:
             // When 150 men face a 70m-wide 300-man line, ONLY measure enemy soldiers inside our front corridor
@@ -841,7 +835,7 @@ namespace SolidWallCohesion
             float advanceStep = Math.Max(0.45f, (trueFrontGap - effectiveCombatGap) + pursuitLead);
             if (trueFrontGap <= 5.0f && !enemyBackingUp)
             {
-                advanceStep = Math.Min(1.5f, advanceStep);
+                advanceStep = Math.Min(1.2f, advanceStep);
             }
             Vec2 finalEngage2D = myCenter + wallFacing * advanceStep;
             bool isStalematePush = effectiveCombatGap < combatGap - 0.05f;
@@ -1195,10 +1189,10 @@ namespace SolidWallCohesion
             }
 
             active.Sort();
-            int p88 = (int)(active.Count * 0.88f);
-            if (p88 < 0) p88 = 0;
-            if (p88 >= active.Count) p88 = active.Count - 1;
-            return Clamp(active[p88], 0.4f, 6.5f);
+            int p65 = (int)(active.Count * 0.65f);
+            if (p65 < 0) p65 = 0;
+            if (p65 >= active.Count) p65 = active.Count - 1;
+            return Clamp(active[p65], 0.4f, 6.5f);
         }
 
         internal static Vec2 ComputeEngagementCenter(

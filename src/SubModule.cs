@@ -245,6 +245,71 @@ namespace SolidWallCohesion
         [HarmonyPriority(Priority.Last)]
         private static void Prefix(FormationAI __instance)
         {
+            ApplySolidWallWeights(__instance);
+        }
+
+        [HarmonyPrefix]
+        [HarmonyPatch("TickOccasionally")]
+        [HarmonyPriority(Priority.Last)]
+        private static void TickOccasionallyPrefix(FormationAI __instance)
+        {
+            try
+            {
+                if (__instance == null || FormationField == null)
+                {
+                    return;
+                }
+                Formation form = FormationField.GetValue(__instance) as Formation;
+                if (AIInfantryBehaviorGuard.ShouldUseSolidWallBehavior(form) && form.HasAnyEnemyFormationsThatIsNotEmpty())
+                {
+                    ClearSpecialBehaviors(__instance);
+                    ApplySolidWallWeights(__instance);
+                }
+            }
+            catch (Exception ex)
+            {
+                SubModule.Log("FormationAI.TickOccasionally Prefix error: " + ex);
+            }
+        }
+
+        [HarmonyPostfix]
+        [HarmonyPatch("PreprocessBehaviors")]
+        [HarmonyPriority(Priority.Last)]
+        private static void PreprocessBehaviorsPostfix(FormationAI __instance)
+        {
+            try
+            {
+                if (__instance == null || FormationField == null)
+                {
+                    return;
+                }
+                Formation form = FormationField.GetValue(__instance) as Formation;
+                if (AIInfantryBehaviorGuard.ShouldUseSolidWallBehavior(form))
+                {
+                    ClearSpecialBehaviors(__instance);
+                }
+            }
+            catch (Exception ex)
+            {
+                SubModule.Log("FormationAI.PreprocessBehaviors Postfix error: " + ex);
+            }
+        }
+
+        private static void ClearSpecialBehaviors(FormationAI ai)
+        {
+            if (ai == null || SpecialBehaviorDataField == null)
+            {
+                return;
+            }
+            System.Collections.IList specialList = SpecialBehaviorDataField.GetValue(ai) as System.Collections.IList;
+            if (specialList != null && specialList.Count > 0)
+            {
+                specialList.Clear();
+            }
+        }
+
+        internal static void ApplySolidWallWeights(FormationAI __instance)
+        {
             try
             {
                 if (__instance == null || FormationField == null || BehaviorsField == null)
@@ -408,19 +473,40 @@ namespace SolidWallCohesion
 
                     // Clear Bannerlord's Sergeant AI (_specialBehaviorData) so delegated player formations
                     // NEVER have BehaviorSolidWallInfantry overwritten by vanilla BehaviorCharge/BehaviorAdvance!
-                    if (SpecialBehaviorDataField != null)
-                    {
-                        System.Collections.IList specialList = SpecialBehaviorDataField.GetValue(__instance) as System.Collections.IList;
-                        if (specialList != null && specialList.Count > 0)
-                        {
-                            specialList.Clear();
-                        }
-                    }
+                    ClearSpecialBehaviors(__instance);
                 }
             }
             catch (Exception ex)
             {
                 SubModule.Log("FormationAI.FindBestBehavior Prefix error: " + ex);
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(Formation), "SetControlledByAI")]
+    internal static class DelegateCommandSyncPatch
+    {
+        [HarmonyPostfix]
+        [HarmonyPriority(Priority.Last)]
+        private static void Postfix(Formation __instance, bool isControlledByAI)
+        {
+            try
+            {
+                if (!isControlledByAI || __instance == null || __instance.CountOfUnits < 5)
+                {
+                    return;
+                }
+                if (Mission.Current == null || !Mission.Current.IsFieldBattle || !Mission.Current.IsDeploymentFinished)
+                {
+                    return;
+                }
+
+                AIInfantryBehaviorGuard.EnsureSolidWallBehaviorAdded(__instance);
+                SolidWallCohesionBehavior.OnFormationDelegatedToAI(__instance);
+            }
+            catch (Exception ex)
+            {
+                SubModule.Log("DelegateCommandSyncPatch error: " + ex);
             }
         }
     }
