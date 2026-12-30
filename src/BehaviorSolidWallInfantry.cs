@@ -459,30 +459,34 @@ namespace SolidWallCohesion
             float enemyFrontProj = MeasureFrontProjection(target, -wallFacing);
             float trueFrontGap = centerNormalDist - myFrontProj - enemyFrontProj;
 
+            // Detect if the opposing formation is moving backward away from us (e.g. FallBack / kiting)
+            float enemyAwaySpeed = Vec2.DotProduct(target.CachedCurrentVelocity, wallFacing);
+            bool enemyBackingUp = enemyAwaySpeed > 0.30f;
+
             Vec2 relVel = target.CachedCurrentVelocity - Formation.CachedCurrentVelocity;
             float closingSpeed = Math.Max(0f, -Vec2.DotProduct(relVel, wallFacing));
-            float brakeMargin = Clamp(closingSpeed * 0.20f, 0f, 0.55f);
+            float brakeMargin = enemyBackingUp ? 0f : Clamp(closingSpeed * 0.16f, 0f, 0.45f);
 
-            // SELF-CORRECTING ANTI-STALEMATE PRESSURE (fixes AI-vs-AI / player-dead spectate deadlocks!):
-            // If standing face-to-face for >= 3.5s with ZERO melee hits landing, dynamically tighten the target gap
-            // step by step (down to 0.95m floor) until weapons physically connect and combat resumes!
+            // SELF-CORRECTING ANTI-STALEMATE PRESSURE (fixes AI-vs-AI / player-vs-AI contact deadlocks!):
+            // If standing face-to-face for >= 2.0s with ZERO melee hits landing, dynamically tighten the target gap
+            // step by step (down to 0.85m floor) until weapons physically connect and combat resumes!
             float effectiveCombatGap = combatGap;
-            if (_engageHoldStartTime > 0f && trueFrontGap <= combatGap + 1.8f)
+            if (_engageHoldStartTime > 0f && trueFrontGap <= combatGap + 2.0f)
             {
                 float lastMelee = SolidWallCohesionBehavior.GetLastFormationMeleeContactTime(Formation);
                 float drySeconds = now - Math.Max(_engageHoldStartTime, lastMelee);
-                if (drySeconds >= 3.5f)
+                if (drySeconds >= 2.0f)
                 {
-                    float tighten = (drySeconds - 2.5f) * 0.20f;
-                    effectiveCombatGap = Math.Max(0.95f, combatGap - tighten);
+                    float tighten = (drySeconds - 1.5f) * 0.25f;
+                    effectiveCombatGap = Math.Max(0.85f, combatGap - tighten);
                 }
             }
 
             // Hysteresis gate:
-            //  - Stand your ground (NEVER give in / backpedal) while trueFrontGap <= effectiveCombatGap + 0.25m (or small brake margin)
-            //  - Advance forward ONLY when real space opens up (or anti-stalemate pressure tightens gap until blades connect)
-            float pushThreshold = effectiveCombatGap + Math.Max(0.25f, brakeMargin);
-            if (trueFrontGap <= pushThreshold)
+            //  - Stand your ground (NEVER give in / backpedal) while trueFrontGap <= effectiveCombatGap + 0.15m (and enemy isn't retreating)
+            //  - Advance forward cleanly whenever space opens up, enemy backs away, or anti-stalemate closes the gap
+            float pushThreshold = effectiveCombatGap + Math.Max(0.15f, brakeMargin);
+            if (!enemyBackingUp && trueFrontGap <= pushThreshold)
             {
                 if (_engageHoldStartTime < 0f)
                 {
@@ -520,13 +524,14 @@ namespace SolidWallCohesion
                 return;
             }
 
-            // Real open space exists ahead (or anti-stalemate closing) -> advance cleanly along wallFacing!
-            float advanceStep = Math.Max(0.45f, trueFrontGap - effectiveCombatGap);
+            // Real open space exists ahead, enemy backing up, or anti-stalemate closing -> advance cleanly along wallFacing!
+            float pursuitLead = enemyBackingUp ? Math.Min(4.5f, enemyAwaySpeed * 1.4f + 1.0f) : 0f;
+            float advanceStep = Math.Max(0.45f, (trueFrontGap - effectiveCombatGap) + pursuitLead);
             Vec2 finalEngage2D = myCenter + wallFacing * advanceStep;
             bool isStalematePush = effectiveCombatGap < combatGap - 0.05f;
-            if (isStalematePush)
+            if (isStalematePush || enemyBackingUp)
             {
-                // Bypass 1.2m deadband so anti-stalemate inches forward immediately until blades connect!
+                // Bypass 1.2m deadband so anti-stalemate / pursuit immediately closes until blades connect!
                 _lastCommittedMovePos = MakeSafeWorldPosition(Mission.Current.Scene, finalEngage2D, Formation);
                 CurrentOrder = MovementOrder.MovementOrderMove(_lastCommittedMovePos);
                 CurrentFacingOrder = FacingOrder.FacingOrderLookAtDirection(wallFacing);

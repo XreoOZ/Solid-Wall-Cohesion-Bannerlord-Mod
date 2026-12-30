@@ -100,6 +100,7 @@ namespace SolidWallCohesion
         private readonly HashSet<Formation> _formationClashRoared = new HashSet<Formation>();
         private readonly HashSet<Formation> _playerEngagingFormations = new HashSet<Formation>();
         private readonly Dictionary<Formation, WorldPosition> _playerEngageLastPos = new Dictionary<Formation, WorldPosition>();
+        private readonly Dictionary<Formation, float> _playerEngageHoldStart = new Dictionary<Formation, float>();
         private readonly Random _warcryRng = new Random();
 
         public override MissionBehaviorType BehaviorType
@@ -311,6 +312,7 @@ namespace SolidWallCohesion
                     {
                         _playerEngagingFormations.Remove(form);
                         _playerEngageLastPos.Remove(form);
+                        _playerEngageHoldStart.Remove(form);
                     }
 
                     if (orderType == OrderType.FallBack)
@@ -407,6 +409,7 @@ namespace SolidWallCohesion
             _formationClashRoared.Clear();
             _playerEngagingFormations.Clear();
             _playerEngageLastPos.Clear();
+            _playerEngageHoldStart.Clear();
             CachedCombatGaps.Clear();
             UnderMissileFireUntil.Clear();
             AgentsInShieldWallMelee.Clear();
@@ -559,6 +562,7 @@ namespace SolidWallCohesion
                 {
                     _playerEngagingFormations.Remove(toRemove[i]);
                     _playerEngageLastPos.Remove(toRemove[i]);
+                    _playerEngageHoldStart.Remove(toRemove[i]);
                 }
             }
         }
@@ -581,6 +585,7 @@ namespace SolidWallCohesion
                 return;
             }
 
+            float now = Mission.CurrentTime;
             Vec2 myCenter = form.CachedAveragePosition;
             Vec2 enemyCenter = enemy.CachedAveragePosition;
             Vec2 toEnemy = enemyCenter - myCenter;
@@ -600,15 +605,39 @@ namespace SolidWallCohesion
             float enemyFrontProj = BehaviorSolidWallInfantry.MeasureFrontProjection(enemy, -wallFacing);
             float trueFrontGap = centerNormalDist - myFrontProj - enemyFrontProj;
 
+            // Detect if the enemy is actively backing away / giving ground
+            float enemyAwaySpeed = Vec2.DotProduct(enemy.CachedCurrentVelocity, wallFacing);
+            bool enemyBackingUp = enemyAwaySpeed > 0.30f;
+
             Vec2 relVel = enemy.CachedCurrentVelocity - form.CachedCurrentVelocity;
             float closingSpeed = Math.Max(0f, -Vec2.DotProduct(relVel, wallFacing));
-            float brakeMargin = Math.Max(0f, Math.Min(0.55f, closingSpeed * 0.20f));
+            float brakeMargin = enemyBackingUp ? 0f : Math.Max(0f, Math.Min(0.45f, closingSpeed * 0.16f));
 
-            // Push ONLY when genuine open space exists (> combatGap + 0.25m or small brake margin).
-            // If enemy is already at weapon reach, HOLD FIRM — never creep into kissing range even if Engage is spammed!
-            float pushThreshold = combatGap + Math.Max(0.25f, brakeMargin);
-            if (trueFrontGap <= pushThreshold)
+            // Self-correcting Anti-Stalemate for Player Engage:
+            // If standing face-to-face for >= 2.0s with ZERO melee hits landing, tighten target gap until blades connect!
+            float effectiveCombatGap = combatGap;
+            float holdStart;
+            if (_playerEngageHoldStart.TryGetValue(form, out holdStart) && holdStart > 0f && trueFrontGap <= combatGap + 2.0f)
             {
+                float lastMelee = GetLastFormationMeleeContactTime(form);
+                float drySeconds = now - Math.Max(holdStart, lastMelee);
+                if (drySeconds >= 2.0f)
+                {
+                    float tighten = (drySeconds - 1.5f) * 0.25f;
+                    effectiveCombatGap = Math.Max(0.85f, combatGap - tighten);
+                }
+            }
+
+            float pushThreshold = effectiveCombatGap + Math.Max(0.15f, brakeMargin);
+
+            // Hold ONLY when enemy is NOT backing away AND we are already inside melee strike reach
+            if (!enemyBackingUp && trueFrontGap <= pushThreshold)
+            {
+                if (!_playerEngageHoldStart.ContainsKey(form))
+                {
+                    _playerEngageHoldStart[form] = now;
+                }
+
                 WorldPosition curLast;
                 bool hadLast = _playerEngageLastPos.TryGetValue(form, out curLast);
                 bool needPlant = !hadLast || !curLast.IsValid;
@@ -633,18 +662,32 @@ namespace SolidWallCohesion
                 }
                 else
                 {
-                    // Still keep facing cleanly parallel so lines never cross into an X
                     form.SetFacingOrder(FacingOrder.FacingOrderLookAtDirection(wallFacing));
                 }
                 return;
             }
 
-            float advanceStep = Math.Max(0f, trueFrontGap - combatGap);
+            bool isStalematePush = effectiveCombatGap < combatGap - 0.05f;
+            float pursuitLead = enemyBackingUp ? Math.Min(5.0f, enemyAwaySpeed * 1.5f + 1.2f) : 0f;
+            float advanceStep = Math.Max(0.40f, (trueFrontGap - effectiveCombatGap) + pursuitLead);
+
+            // When far away (> 6m), keep waypoint well ahead so formation marches at full speed without premature deceleration
+            if (trueFrontGap > 6.0f)
+            {
+                advanceStep = Math.Max(advanceStep, Math.Min(16.0f, trueFrontGap));
+            }
+
             Vec2 engageCenter = myCenter + wallFacing * advanceStep;
+
+            if (!isStalematePush && !enemyBackingUp)
+            {
+                _playerEngageHoldStart.Remove(form);
+            }
 
             WorldPosition lastWp;
             bool hasLast = _playerEngageLastPos.TryGetValue(form, out lastWp);
-            if (!hasLast || !lastWp.IsValid || lastWp.AsVec2.DistanceSquared(engageCenter) > 1.44f)
+            float deadbandSq = (isStalematePush || enemyBackingUp) ? 0.16f : 1.00f;
+            if (!hasLast || !lastWp.IsValid || lastWp.AsVec2.DistanceSquared(engageCenter) > deadbandSq)
             {
                 WorldPosition newWp = BehaviorSolidWallInfantry.MakeSafeWorldPosition(Mission.Scene, engageCenter, form);
                 if (newWp.IsValid && newWp.GetNavMesh() != UIntPtr.Zero)
@@ -722,18 +765,18 @@ namespace SolidWallCohesion
                 }
 
                 float lenM = GetLongestPureMeleeReachMeters(a);
-                // Calibrated directly to TRUE front-rank-to-front-rank center distance (measured by MeasureFrontProjection p88):
-                //  - 2.1m spear -> ~1.61m (clear ~0.8m air lane, Rank 1 pierces cleanly & Rank 2 spears thrust over shoulders!)
-                //  - 1.6m short spear -> ~1.27m
-                //  - 1.0m sword -> ~1.05m
-                //  - 2.6m pike -> ~1.95m
-                float effectiveDist = lenM >= 1.50f ? (lenM * 0.68f + 0.18f) : (lenM * 0.85f + 0.20f);
+                // Calibrated directly to TRUE front-rank-to-front-rank center distance so blades/spears ALWAYS connect:
+                //  - 2.1m spear -> ~1.38m (Rank 1 & Rank 2 spears connect reliably!)
+                //  - 1.6m short spear -> ~1.08m
+                //  - 1.0m sword -> ~0.88m (crisp close melee clash, zero air-swinging!)
+                //  - 2.6m pike -> ~1.68m
+                float effectiveDist = lenM >= 1.50f ? (lenM * 0.60f + 0.12f) : (lenM * 0.72f + 0.12f);
                 strikeDists.Add(effectiveDist);
             }
 
             if (strikeDists.Count == 0)
             {
-                return Math.Min(maxSliderCap, 1.45f);
+                return Math.Min(maxSliderCap, 1.25f);
             }
 
             strikeDists.Sort();
@@ -742,7 +785,7 @@ namespace SolidWallCohesion
             if (p30Index >= strikeDists.Count) p30Index = strikeDists.Count - 1;
 
             float gap = strikeDists[p30Index];
-            if (gap < 0.95f) gap = 0.95f;
+            if (gap < 0.88f) gap = 0.88f;
             if (gap > maxSliderCap) gap = maxSliderCap;
             return gap;
         }
@@ -1069,7 +1112,13 @@ namespace SolidWallCohesion
                 AgentWallStatus[agent.Index] = wallStatus;
                 if (hadPrevStatus && prevWallStatus != wallStatus)
                 {
-                    agent.UpdateAgentProperties();
+                    try
+                    {
+                        agent.UpdateAgentProperties();
+                    }
+                    catch
+                    {
+                    }
                 }
 
                 bool isPlayerSide = agent.Team != null && (agent.Team.IsPlayerTeam || agent.Team.IsPlayerAlly);

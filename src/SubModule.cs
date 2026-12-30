@@ -289,9 +289,13 @@ namespace SolidWallCohesion
 
                     string name = b.GetType().Name;
 
-                    // Pure chaotic charge / flank-charge behaviors are NEVER allowed for Shield Wall infantry
+                    // Pure chaotic charge / flank-charge / backpedaling-kite behaviors are NEVER allowed for Shield Wall infantry
                     if (name == "BehaviorCharge" ||
                         name == "BehaviorTacticalCharge" ||
+                        name == "BehaviorPullBack" ||
+                        name == "BehaviorSkirmishLine" ||
+                        name == "BehaviorScreenedSkirmish" ||
+                        name == "BehaviorVanguard" ||
                         name == "RBMBehaviorInfantryAttackFlank" ||
                         name == "RBMBehaviorEmbolon")
                     {
@@ -317,12 +321,10 @@ namespace SolidWallCohesion
                         continue;
                     }
 
-                    // Defensive / positional / retreat behaviors (respect RBM defensive tactics!)
+                    // Genuine defensive / positional / retreat behaviors (excluding PullBack/Regroup which caused endless backpedaling!)
                     if (name == "BehaviorDefend" ||
                         name == "BehaviorHoldHighGround" ||
                         name == "BehaviorRetreat" ||
-                        name == "BehaviorPullBack" ||
-                        name == "BehaviorRegroup" ||
                         name == "RBMBehaviorHoldChoke" ||
                         name == "RBMBehaviorHedgehog" ||
                         name == "RBMBehaviorHoldPosition")
@@ -339,15 +341,40 @@ namespace SolidWallCohesion
                     return;
                 }
 
-                // Respect RBM / Vanilla defensive tactics when the commander genuinely chose to Defend / Hold Choke / Retreat
-                bool tacticWantsDefense = maxDefendWeight > 0.5f && maxDefendWeight >= maxOffenseWeight;
-                if (tacticWantsDefense)
+                // Respect RBM / Vanilla defensive tactics while enemy is still far (> 22m),
+                // BUT once an opposing formation closes within 22m, BehaviorSolidWallInfantry takes over
+                // to stand its ground and engage cleanly — NEVER giving in / backpedaling endlessly!
+                bool enemyCloseToEngage = false;
+                Formation closestEnemy = BehaviorSolidWallInfantry.FindPrimaryEnemyFormation(form);
+                if (closestEnemy != null && closestEnemy.CountOfUnits > 0)
+                {
+                    float distSq = form.CachedAveragePosition.DistanceSquared(closestEnemy.CachedAveragePosition);
+                    float engageTakeoverRange = 22.0f + Math.Max(0f, form.Depth * 0.5f) + Math.Max(0f, closestEnemy.Depth * 0.5f);
+                    if (distSq <= engageTakeoverRange * engageTakeoverRange)
+                    {
+                        enemyCloseToEngage = true;
+                    }
+                }
+
+                bool isFullRetreat = false;
+                for (int i = 0; i < behaviors.Count; i++)
+                {
+                    BehaviorComponent b = behaviors[i];
+                    if (b != null && b.GetType().Name == "BehaviorRetreat" && b.WeightFactor > 0.5f)
+                    {
+                        isFullRetreat = true;
+                        break;
+                    }
+                }
+
+                bool tacticWantsDefense = !enemyCloseToEngage && maxDefendWeight > 0.5f && maxDefendWeight >= maxOffenseWeight;
+                if (tacticWantsDefense || isFullRetreat)
                 {
                     solidWall.WeightFactor = 0f;
                 }
                 else
                 {
-                    // Commander wants to advance / engage / attack -> BehaviorSolidWallInfantry cleanly takes ownership
+                    // Commander wants to attack OR enemy closed within 22m -> BehaviorSolidWallInfantry cleanly takes ownership!
                     for (int i = 0; i < behaviors.Count; i++)
                     {
                         BehaviorComponent b = behaviors[i];
@@ -359,9 +386,15 @@ namespace SolidWallCohesion
                         string name = b.GetType().Name;
                         if (name == "BehaviorAdvance" ||
                             name == "BehaviorCautiousAdvance" ||
+                            name == "BehaviorDefend" ||
+                            name == "BehaviorHoldHighGround" ||
+                            name == "BehaviorRegroup" ||
+                            name == "BehaviorProtectFlank" ||
                             name == "RBMBehaviorForwardSkirmish" ||
                             name == "RBMBehaviorReact" ||
-                            name == "RBMBehaviorReservePlug")
+                            name == "RBMBehaviorReservePlug" ||
+                            name == "RBMBehaviorHoldPosition" ||
+                            name == "RBMBehaviorHoldChoke")
                         {
                             b.WeightFactor = 0f;
                         }
@@ -418,6 +451,29 @@ namespace SolidWallCohesion
             catch (Exception ex)
             {
                 SubModule.Log("BehaviorTacticalCharge.GetAiWeight Postfix error: " + ex);
+            }
+        }
+    }
+
+    // Prevent healthy AI infantry formations from endlessly kiting/giving ground via BehaviorPullBack when player Engages!
+    [HarmonyPatch(typeof(BehaviorPullBack))]
+    internal static class PreventInfantryPullBackKitePatch
+    {
+        [HarmonyPostfix]
+        [HarmonyPatch("GetAiWeight")]
+        [HarmonyPriority(Priority.Last)]
+        private static void Postfix(BehaviorPullBack __instance, ref float __result)
+        {
+            try
+            {
+                if (__instance != null && AIInfantryBehaviorGuard.ShouldUseSolidWallBehavior(__instance.Formation))
+                {
+                    __result = 0f;
+                }
+            }
+            catch (Exception ex)
+            {
+                SubModule.Log("BehaviorPullBack.GetAiWeight Postfix error: " + ex);
             }
         }
     }
