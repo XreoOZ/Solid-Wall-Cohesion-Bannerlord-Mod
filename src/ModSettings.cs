@@ -75,7 +75,6 @@ namespace SolidWallCohesion
         private int _globalRoutRatio = 4;
 
         private float _widthMatchDepthFactor = 0.40f;
-        private float _minCombatSpacing = 1.5f;
         private float _shieldWallInfantryTriggerDist = 50.0f;
         private float _shieldWallRangedTriggerDist = 140.0f;
 
@@ -230,7 +229,6 @@ namespace SolidWallCohesion
             GlobalRoutRatio = 4;
 
             WidthMatchDepthFactor = 0.40f;
-            MinCombatSpacing = 1.5f;
             ShieldWallInfantryTriggerDist = 50.0f;
             ShieldWallRangedTriggerDist = 140.0f;
 
@@ -340,15 +338,7 @@ namespace SolidWallCohesion
             set { if (_widthMatchDepthFactor != value) { _widthMatchDepthFactor = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyFloatingInteger("Max Spear Spacing Cap (m)", 1.0f, 5.0f, "0.0 'm'", HintText = "Upper cap on spear combat gap (automatically clamped to weapon reach so soldiers always strike).", Order = 1, RequireRestart = false)]
-        [SettingPropertyGroup("4. Spacing & Formations", GroupOrder = 3)]
-        public float MinCombatSpacing
-        {
-            get { return _minCombatSpacing; }
-            set { if (_minCombatSpacing != value) { _minCombatSpacing = value; OnPropertyChanged(); } }
-        }
-
-        [SettingPropertyFloatingInteger("ShieldWall Trigger: Infantry Dist (m)", 20.0f, 120.0f, "0 'm'", HintText = "AI infantry switches to Shield Wall when enemy infantry is within this distance.", Order = 2, RequireRestart = false)]
+        [SettingPropertyFloatingInteger("ShieldWall Trigger: Infantry Dist (m)", 20.0f, 120.0f, "0 'm'", HintText = "AI infantry switches to Shield Wall when enemy infantry is within this distance.", Order = 1, RequireRestart = false)]
         [SettingPropertyGroup("4. Spacing & Formations", GroupOrder = 3)]
         public float ShieldWallInfantryTriggerDist
         {
@@ -356,7 +346,7 @@ namespace SolidWallCohesion
             set { if (_shieldWallInfantryTriggerDist != value) { _shieldWallInfantryTriggerDist = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyFloatingInteger("ShieldWall Trigger: Archer Range (m)", 60.0f, 220.0f, "0 'm'", HintText = "AI infantry also raises Shield Wall when taking missile hits or when enemy archers are within this range.", Order = 3, RequireRestart = false)]
+        [SettingPropertyFloatingInteger("ShieldWall Trigger: Archer Range (m)", 60.0f, 220.0f, "0 'm'", HintText = "AI infantry also raises Shield Wall when taking missile hits or when enemy archers are within this range.", Order = 2, RequireRestart = false)]
         [SettingPropertyGroup("4. Spacing & Formations", GroupOrder = 3)]
         public float ShieldWallRangedTriggerDist
         {

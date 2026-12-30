@@ -762,18 +762,19 @@ namespace SolidWallCohesion
             float closingSpeed = Math.Max(0f, -Vec2.DotProduct(relVel, wallFacing));
             float brakeMargin = enemyBackingUp ? 0f : Clamp(closingSpeed * 0.16f, 0f, 0.45f);
 
-            // SELF-CORRECTING ANTI-STALEMATE PRESSURE (fixes AI-vs-AI / player-vs-AI contact deadlocks!):
-            // If standing face-to-face for >= 2.0s with ZERO melee hits landing, dynamically tighten the target gap
-            // step by step (down to 0.85m floor) until weapons physically connect and combat resumes!
+            // SELF-CORRECTING ANTI-STALEMATE PRESSURE (fixes short-weapon vs long-spear deadlocks!):
+            // Tracks when THIS formation actually LANDED melee hits (NOT when enemy long spears poked us!).
+            // If standing face-to-face for >= 1.2s without landing a hit, press closer step by step (down to 0.35m)
+            // so short-weapon soldiers push inside enemy pike/spear reach and fight back!
             float effectiveCombatGap = combatGap;
             if (_engageHoldStartTime > 0f && trueFrontGap <= combatGap + 2.0f)
             {
-                float lastMelee = SolidWallCohesionBehavior.GetLastFormationMeleeContactTime(Formation);
-                float drySeconds = now - Math.Max(_engageHoldStartTime, lastMelee);
-                if (drySeconds >= 2.0f)
+                float lastAttack = SolidWallCohesionBehavior.GetLastFormationMeleeAttackTime(Formation);
+                float drySeconds = now - Math.Max(_engageHoldStartTime, lastAttack);
+                if (drySeconds >= 1.2f)
                 {
-                    float tighten = (drySeconds - 1.5f) * 0.25f;
-                    effectiveCombatGap = Math.Max(0.85f, combatGap - tighten);
+                    float tighten = (drySeconds - 1.0f) * 0.35f;
+                    effectiveCombatGap = Math.Max(0.35f, combatGap - tighten);
                 }
             }
 

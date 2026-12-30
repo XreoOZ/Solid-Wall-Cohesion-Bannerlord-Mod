@@ -61,7 +61,6 @@ namespace SolidWallCohesion
         private static int GlobalRoutMaxAllies { get { return Cfg != null ? Cfg.GlobalRoutMaxAllies : 15; } }
         private static int GlobalRoutRatio { get { return Cfg != null ? Cfg.GlobalRoutRatio : 4; } }
         private static float WidthMatchDepthFactor { get { return Cfg != null ? Cfg.WidthMatchDepthFactor : 0.40f; } }
-        private static float MinCombatSpacing { get { return Cfg != null ? Cfg.MinCombatSpacing : 1.5f; } }
 
         private static readonly FieldInfo MovementOrderField =
             typeof(Formation).GetField("_movementOrder", BindingFlags.Instance | BindingFlags.NonPublic);
@@ -76,6 +75,8 @@ namespace SolidWallCohesion
         private static readonly ConcurrentDictionary<int, byte> AgentsInShieldWallMelee =
             new ConcurrentDictionary<int, byte>();
         private static readonly ConcurrentDictionary<Formation, float> LastFormationMeleeContactTime =
+            new ConcurrentDictionary<Formation, float>();
+        private static readonly ConcurrentDictionary<Formation, float> LastFormationMeleeAttackTime =
             new ConcurrentDictionary<Formation, float>();
         private static readonly ConcurrentDictionary<int, byte> AgentWallStatus =
             new ConcurrentDictionary<int, byte>();
@@ -159,8 +160,7 @@ namespace SolidWallCohesion
                     return cached;
                 }
             }
-            float slider = MinCombatSpacing;
-            return Math.Min(slider, 2.0f);
+            return 0.90f;
         }
 
         internal static float GetCachedFormationThrowRange(Formation form)
@@ -199,6 +199,16 @@ namespace SolidWallCohesion
             }
             float t;
             return LastFormationMeleeContactTime.TryGetValue(form, out t) ? t : -999f;
+        }
+
+        internal static float GetLastFormationMeleeAttackTime(Formation form)
+        {
+            if (form == null)
+            {
+                return -999f;
+            }
+            float t;
+            return LastFormationMeleeAttackTime.TryGetValue(form, out t) ? t : -999f;
         }
 
         internal static byte GetAgentWallStatus(int agentIndex)
@@ -671,6 +681,7 @@ namespace SolidWallCohesion
                 if (attacker != null && attacker.IsHuman && attacker.Formation != null)
                 {
                     LastFormationMeleeContactTime[attacker.Formation] = now;
+                    LastFormationMeleeAttackTime[attacker.Formation] = now;
                 }
                 if (victim != null && victim.IsHuman && victim.Formation != null)
                 {
@@ -754,6 +765,7 @@ namespace SolidWallCohesion
             UnderMissileFireUntil.Clear();
             AgentsInShieldWallMelee.Clear();
             LastFormationMeleeContactTime.Clear();
+            LastFormationMeleeAttackTime.Clear();
             AgentWallStatus.Clear();
             AgentsBoggedOnWall.Clear();
             AgentWallSupport.Clear();
@@ -1071,17 +1083,18 @@ namespace SolidWallCohesion
             float brakeMargin = enemyBackingUp ? 0f : Math.Max(0f, Math.Min(0.45f, closingSpeed * 0.16f));
 
             // Self-correcting Anti-Stalemate for Player Engage:
-            // If standing face-to-face for >= 2.0s with ZERO melee hits landing, tighten target gap until blades connect!
+            // Tracks when OUR soldiers actually LANDED melee hits (NOT when enemy long spears poked us!).
+            // If standing face-to-face for >= 1.2s without landing a hit, press closer down to 0.35m!
             float effectiveCombatGap = combatGap;
             float holdStart;
             if (_playerEngageHoldStart.TryGetValue(form, out holdStart) && holdStart > 0f && trueFrontGap <= combatGap + 2.0f)
             {
-                float lastMelee = GetLastFormationMeleeContactTime(form);
-                float drySeconds = now - Math.Max(holdStart, lastMelee);
-                if (drySeconds >= 2.0f)
+                float lastAttack = GetLastFormationMeleeAttackTime(form);
+                float drySeconds = now - Math.Max(holdStart, lastAttack);
+                if (drySeconds >= 1.2f)
                 {
-                    float tighten = (drySeconds - 1.5f) * 0.25f;
-                    effectiveCombatGap = Math.Max(0.85f, combatGap - tighten);
+                    float tighten = (drySeconds - 1.0f) * 0.35f;
+                    effectiveCombatGap = Math.Max(0.35f, combatGap - tighten);
                 }
             }
 
@@ -1186,7 +1199,6 @@ namespace SolidWallCohesion
                 return;
             }
 
-            float maxSliderCap = MinCombatSpacing;
             for (int t = 0; t < teams.Count; t++)
             {
                 Team team = teams[t];
@@ -1210,26 +1222,30 @@ namespace SolidWallCohesion
                         form.SetFacingOrder(FacingOrder.FacingOrderLookAtEnemy);
                     }
 
-                    float gap = ComputeFormationWeaponGapMainThread(form, maxSliderCap);
+                    float gap = ComputeFormationWeaponGapMainThread(form);
                     CachedCombatGaps[form] = gap;
                     CachedFormationThrowRanges[form] = BehaviorSolidWallInfantry.ComputeFormationDynamicThrowRange(form);
                 }
             }
         }
 
-        private static float ComputeFormationWeaponGapMainThread(Formation form, float maxSliderCap)
+        private static float ComputeFormationWeaponGapMainThread(Formation form)
         {
             var units = form.UnitsWithoutLooseDetachedOnes;
             if (units == null || units.Count == 0)
             {
-                return Math.Min(maxSliderCap, 1.5f);
+                return 0.90f;
             }
 
-            // Sample up to 32 active infantrymen and compute each unit's effective 1H/2H strike sweet-spot:
-            //  - Standard 2.1m spear gripped in shield wall strikes cleanly at ~1.71m center-to-center
-            //    (keeps ~0.9m visible open lane between shields, lets 100% of Rank 1 strike AND Rank 2 long spears thrust over shoulders!)
-            //  - 2.6m pike -> ~2.07m (Rank 1, 2, AND 3 all engage!)
-            //  - 1.0m sword -> ~1.00m
+            // Sample up to 32 active infantrymen and scale directly from actual equipped WeaponLength (including RBM!):
+            // Prioritize CURRENTLY WIELDED melee weapon length so short-sword/axe troops close right in
+            // instead of stopping at a long spear's distance they aren't holding.
+            //   - 0.85m sword -> ~0.53m
+            //   - 1.00m sword -> ~0.62m
+            //   - 1.60m spear -> ~0.99m
+            //   - 2.10m spear -> ~1.30m
+            //   - 2.80m pike  -> ~1.74m
+            //   - 3.80m pike  -> ~2.36m
             // Taking the 30th percentile guarantees >= 70% of any mixed-weapon regiment can physically strike!
             List<float> strikeDists = new List<float>(32);
             int step = Math.Max(1, units.Count / 32);
@@ -1241,19 +1257,30 @@ namespace SolidWallCohesion
                     continue;
                 }
 
-                float lenM = GetLongestPureMeleeReachMeters(a);
-                // Calibrated directly to TRUE front-rank-to-front-rank center distance so blades/spears ALWAYS connect:
-                //  - 2.1m spear -> ~1.38m (Rank 1 & Rank 2 spears connect reliably!)
-                //  - 1.6m short spear -> ~1.08m
-                //  - 1.0m sword -> ~0.88m (crisp close melee clash, zero air-swinging!)
-                //  - 2.6m pike -> ~1.68m
-                float effectiveDist = lenM >= 1.50f ? (lenM * 0.45f + 0.15f) : (lenM * 0.50f + 0.15f);
+                float lenM = 0f;
+                MissionWeapon wielded = a.WieldedWeapon;
+                if (!wielded.IsEmpty && wielded.CurrentUsageItem != null &&
+                    wielded.CurrentUsageItem.IsMeleeWeapon &&
+                    !wielded.CurrentUsageItem.IsShield &&
+                    !wielded.CurrentUsageItem.IsRangedWeapon &&
+                    wielded.CurrentUsageItem.WeaponLength > 0)
+                {
+                    lenM = wielded.CurrentUsageItem.WeaponLength / 100.0f;
+                }
+                else
+                {
+                    lenM = GetLongestPureMeleeReachMeters(a);
+                }
+
+                float effectiveDist = lenM * 0.62f;
+                if (effectiveDist < 0.45f) effectiveDist = 0.45f;
+                if (effectiveDist > 2.60f) effectiveDist = 2.60f;
                 strikeDists.Add(effectiveDist);
             }
 
             if (strikeDists.Count == 0)
             {
-                return Math.Min(maxSliderCap, 1.25f);
+                return 0.90f;
             }
 
             strikeDists.Sort();
@@ -1261,10 +1288,7 @@ namespace SolidWallCohesion
             if (p30Index < 0) p30Index = 0;
             if (p30Index >= strikeDists.Count) p30Index = strikeDists.Count - 1;
 
-            float gap = strikeDists[p30Index];
-            if (gap < 0.88f) gap = 0.88f;
-            if (gap > maxSliderCap) gap = maxSliderCap;
-            return gap;
+            return strikeDists[p30Index];
         }
 
         private static float GetLongestPureMeleeReachMeters(Agent agent)
