@@ -38,6 +38,8 @@ namespace SolidWallCohesion
         private static bool EnableAntiChargeWall { get { return Cfg == null || Cfg.EnableAntiChargeWall; } }
         private static bool EnableOrganicWaveFrontline { get { return Cfg == null || Cfg.EnableOrganicWaveFrontline; } }
         private static float ChargeExhaustionMoraleShock { get { return Cfg != null ? Cfg.ChargeExhaustionMoraleShock : 1.0f; } }
+        private static float SkirmishSafeDistance { get { return Cfg != null ? Cfg.SkirmishSafeDistance : 32.0f; } }
+        private static bool KeepBowOnHoldFire { get { return Cfg == null || Cfg.KeepBowOnHoldFire; } }
 
         internal const byte WallStatusNeutral = 0;
         internal const byte WallStatusDisciplinedLine = 1;
@@ -87,6 +89,8 @@ namespace SolidWallCohesion
             new ConcurrentDictionary<Formation, List<float>>();
         private static readonly ConcurrentDictionary<Formation, byte> WithdrawingFormations =
             new ConcurrentDictionary<Formation, byte>();
+        private static readonly ConcurrentDictionary<Formation, byte> SkirmishingFormations =
+            new ConcurrentDictionary<Formation, byte>();
         private static readonly object KillLossLock = new object();
 
         private float _postDeployTimer;
@@ -96,6 +100,8 @@ namespace SolidWallCohesion
         private float _oddsTimer;
         private float _widthSyncTimer;
         private float _warcryTimer;
+        private float _skirmishTimer;
+        private float _holdFireBowTimer;
         private float _nextWarcryInterval = 1.6f;
         private bool _hasLoggedError;
         private OrderController _subscribedOrderController;
@@ -120,6 +126,8 @@ namespace SolidWallCohesion
         private readonly Dictionary<Formation, float> _playerEngageHoldStart = new Dictionary<Formation, float>();
         private readonly HashSet<Formation> _playerClashAnchored = new HashSet<Formation>();
         private readonly Dictionary<Formation, float> _playerClashLastContact = new Dictionary<Formation, float>();
+        private readonly Dictionary<Formation, float> _skirmishVolleyPauseUntil = new Dictionary<Formation, float>();
+        private readonly Dictionary<Formation, WorldPosition> _skirmishLastPos = new Dictionary<Formation, WorldPosition>();
         private readonly Random _warcryRng = new Random();
 
         public override MissionBehaviorType BehaviorType
@@ -209,6 +217,28 @@ namespace SolidWallCohesion
         internal static bool IsFormationWithdrawing(Formation form)
         {
             return form != null && WithdrawingFormations.ContainsKey(form);
+        }
+
+        internal static void SetFormationSkirmishing(Formation form, bool enabled)
+        {
+            if (form == null)
+            {
+                return;
+            }
+            if (enabled)
+            {
+                SkirmishingFormations[form] = 1;
+            }
+            else
+            {
+                byte ignored;
+                SkirmishingFormations.TryRemove(form, out ignored);
+            }
+        }
+
+        internal static bool IsFormationSkirmishing(Formation form)
+        {
+            return form != null && SkirmishingFormations.ContainsKey(form);
         }
 
         internal static void GetFormationRecentKillLoss(Formation form, float now, float windowSeconds, out int kills, out int losses)
@@ -483,6 +513,16 @@ namespace SolidWallCohesion
                         _playerClashLastContact.Remove(form);
                     }
 
+                    if (orderType == OrderType.Charge ||
+                        orderType == OrderType.ChargeWithTarget ||
+                        orderType == OrderType.Retreat ||
+                        orderType == OrderType.AIControlOn)
+                    {
+                        SetFormationSkirmishing(form, false);
+                        _skirmishVolleyPauseUntil.Remove(form);
+                        _skirmishLastPos.Remove(form);
+                    }
+
                     if (orderType == OrderType.FallBack)
                     {
                         // Keep shields pointed directly at the enemy while falling back
@@ -606,6 +646,10 @@ namespace SolidWallCohesion
             _playerEngageHoldStart.Clear();
             _playerClashAnchored.Clear();
             _playerClashLastContact.Clear();
+            _skirmishVolleyPauseUntil.Clear();
+            _skirmishLastPos.Clear();
+            _skirmishTimer = 0f;
+            _holdFireBowTimer = 0f;
             CachedCombatGaps.Clear();
             UnderMissileFireUntil.Clear();
             AgentsInShieldWallMelee.Clear();
@@ -616,6 +660,7 @@ namespace SolidWallCohesion
             FormationWallBraceStrength.Clear();
             FormationAllyToEnemyPowerRatio.Clear();
             WithdrawingFormations.Clear();
+            SkirmishingFormations.Clear();
             lock (KillLossLock)
             {
                 FormationRecentKills.Clear();
@@ -719,6 +764,26 @@ namespace SolidWallCohesion
                     if (EnableBattleWarcries)
                     {
                         UpdateBattleWarcries();
+                    }
+                }
+
+                _skirmishTimer += dt;
+                if (_skirmishTimer >= 0.25f)
+                {
+                    _skirmishTimer = 0f;
+                    if (SkirmishingFormations.Count > 0)
+                    {
+                        UpdateSkirmishingFormations();
+                    }
+                }
+
+                _holdFireBowTimer += dt;
+                if (_holdFireBowTimer >= 0.30f)
+                {
+                    _holdFireBowTimer = 0f;
+                    if (KeepBowOnHoldFire)
+                    {
+                        UpdateHoldFireKeepBowsReady();
                     }
                 }
 
@@ -2447,6 +2512,349 @@ namespace SolidWallCohesion
             }
 
             return true;
+        }
+
+        // =====================================================================
+        // 6. ACTIVE SKIRMISH SHOOT-AND-SCOOT & HOLD-FIRE KEEP BOWS READY
+        // =====================================================================
+        private void UpdateSkirmishingFormations()
+        {
+            if (Mission == null || Mission.Scene == null || Mission.Teams == null || SkirmishingFormations.Count == 0)
+            {
+                return;
+            }
+
+            float now = Mission.CurrentTime;
+            float baseSafeDist = Math.Max(18.0f, SkirmishSafeDistance);
+            List<Formation> toRemove = null;
+
+            foreach (KeyValuePair<Formation, byte> kv in SkirmishingFormations)
+            {
+                Formation form = kv.Key;
+                if (form == null || form.CountOfUnits <= 0 || form.Team == null || !form.Team.IsValid)
+                {
+                    if (toRemove == null) toRemove = new List<Formation>();
+                    toRemove.Add(form);
+                    continue;
+                }
+
+                Vec2 myCenter = form.CachedAveragePosition;
+                float closestDist = float.MaxValue;
+                bool closestIsMounted = false;
+                Vec2 weightedEscape = Vec2.Zero;
+
+                float scanLimit = baseSafeDist * 1.45f + 18.0f;
+                float scanLimitSq = scanLimit * scanLimit;
+
+                var teams = Mission.Teams;
+                for (int t = 0; t < teams.Count; t++)
+                {
+                    Team other = teams[t];
+                    if (other == null || !other.IsValid || !form.Team.IsEnemyOf(other) || other.FormationsIncludingEmpty == null)
+                    {
+                        continue;
+                    }
+
+                    var forms = other.FormationsIncludingEmpty;
+                    for (int f = 0; f < forms.Count; f++)
+                    {
+                        Formation ef = forms[f];
+                        if (ef == null || ef.CountOfUnits <= 0 || ef.QuerySystem == null)
+                        {
+                            continue;
+                        }
+
+                        Vec2 fromEnemy = myCenter - ef.CachedAveragePosition;
+                        float dSq = fromEnemy.LengthSquared;
+                        if (dSq < 0.001f)
+                        {
+                            continue;
+                        }
+
+                        float d = (float)Math.Sqrt(dSq);
+                        bool isMounted = ef.QuerySystem.IsCavalryFormation || ef.QuerySystem.IsRangedCavalryFormation;
+                        if (d < closestDist)
+                        {
+                            closestDist = d;
+                            closestIsMounted = isMounted;
+                        }
+
+                        if (dSq <= scanLimitSq)
+                        {
+                            Vec2 dirAway = fromEnemy / d;
+                            float threatWeight = (isMounted ? 1.5f : 1.0f) / Math.Max(4.0f, d);
+                            weightedEscape += dirAway * threatWeight;
+                        }
+                    }
+                }
+
+                if (closestDist >= float.MaxValue)
+                {
+                    continue;
+                }
+
+                float safeDist = closestIsMounted ? (baseSafeDist * 1.45f) : baseSafeDist;
+
+                // Ensure escape direction is valid
+                Vec2 escapeDir;
+                if (weightedEscape.LengthSquared > 0.0001f)
+                {
+                    escapeDir = weightedEscape.Normalized();
+                }
+                else
+                {
+                    escapeDir = -form.Direction;
+                    if (escapeDir.LengthSquared < 0.001f) escapeDir = new Vec2(0f, -1f);
+                    else escapeDir.Normalize();
+                }
+
+                // CASE 1: Dangerously close (< 78% of safeDist) -> Sprint away immediately!
+                if (closestDist < safeDist * 0.78f)
+                {
+                    _skirmishVolleyPauseUntil.Remove(form);
+                    WorldPosition escapeWp = FindBoundarySafeEscapePos(Mission.Scene, myCenter, escapeDir, 22.0f);
+                    if (escapeWp.IsValid && escapeWp.GetNavMesh() != UIntPtr.Zero)
+                    {
+                        form.SetMovementOrder(MovementOrder.MovementOrderMove(escapeWp));
+                        form.SetFacingOrder(FacingOrder.FacingOrderLookAtEnemy);
+                        _skirmishLastPos[form] = escapeWp;
+                    }
+                    continue;
+                }
+
+                // CASE 2: Outer kite band (78%..100% of safeDist) -> Shoot-and-scoot!
+                if (closestDist < safeDist)
+                {
+                    float pauseUntil;
+                    bool hasPause = _skirmishVolleyPauseUntil.TryGetValue(form, out pauseUntil);
+                    if (!hasPause)
+                    {
+                        // Pause briefly (1.8s) to fire a clean volley
+                        _skirmishVolleyPauseUntil[form] = now + 1.8f;
+                        WorldPosition holdWp = BehaviorSolidWallInfantry.MakeSafeWorldPosition(Mission.Scene, myCenter, form);
+                        if (holdWp.IsValid && holdWp.GetNavMesh() != UIntPtr.Zero)
+                        {
+                            form.SetMovementOrder(MovementOrder.MovementOrderMove(holdWp));
+                            form.SetFacingOrder(FacingOrder.FacingOrderLookAtEnemy);
+                            _skirmishLastPos[form] = holdWp;
+                        }
+                    }
+                    else if (now >= pauseUntil)
+                    {
+                        // Volley window finished -> sprint back 18m!
+                        _skirmishVolleyPauseUntil.Remove(form);
+                        WorldPosition escapeWp = FindBoundarySafeEscapePos(Mission.Scene, myCenter, escapeDir, 18.0f);
+                        if (escapeWp.IsValid && escapeWp.GetNavMesh() != UIntPtr.Zero)
+                        {
+                            form.SetMovementOrder(MovementOrder.MovementOrderMove(escapeWp));
+                            form.SetFacingOrder(FacingOrder.FacingOrderLookAtEnemy);
+                            _skirmishLastPos[form] = escapeWp;
+                        }
+                    }
+                    continue;
+                }
+
+                // CASE 3: Safe (>= safeDist + 5m) -> Stop kiting and rain arrows nonstop!
+                if (closestDist >= safeDist + 5.0f)
+                {
+                    _skirmishVolleyPauseUntil.Remove(form);
+                    WorldPosition lastWp;
+                    if (_skirmishLastPos.TryGetValue(form, out lastWp))
+                    {
+                        _skirmishLastPos.Remove(form);
+                        WorldPosition holdWp = BehaviorSolidWallInfantry.MakeSafeWorldPosition(Mission.Scene, myCenter, form);
+                        if (holdWp.IsValid && holdWp.GetNavMesh() != UIntPtr.Zero)
+                        {
+                            form.SetMovementOrder(MovementOrder.MovementOrderMove(holdWp));
+                            form.SetFacingOrder(FacingOrder.FacingOrderLookAtEnemy);
+                        }
+                    }
+                }
+            }
+
+            if (toRemove != null)
+            {
+                for (int i = 0; i < toRemove.Count; i++)
+                {
+                    SetFormationSkirmishing(toRemove[i], false);
+                    _skirmishVolleyPauseUntil.Remove(toRemove[i]);
+                    _skirmishLastPos.Remove(toRemove[i]);
+                }
+            }
+        }
+
+        private static WorldPosition FindBoundarySafeEscapePos(Scene scene, Vec2 origin, Vec2 escapeDir, float distance)
+        {
+            // Try straight back first, then slide along map edges (+40, -40, +85, -85 deg) so skirmishers never get cornered
+            float[] anglesRad = new float[] { 0.0f, 0.6981317f, -0.6981317f, 1.4835298f, -1.4835298f };
+            for (int i = 0; i < anglesRad.Length; i++)
+            {
+                float c = (float)Math.Cos(anglesRad[i]);
+                float s = (float)Math.Sin(anglesRad[i]);
+                Vec2 rot = new Vec2(escapeDir.x * c - escapeDir.y * s, escapeDir.x * s + escapeDir.y * c);
+                Vec2 cand = origin + rot * distance;
+
+                if (Mission.Current != null && Mission.Current.IsPositionInsideBoundaries(cand))
+                {
+                    float z = 0f;
+                    scene.GetHeightAtPoint(cand, BodyFlags.CommonCollisionExcludeFlagsForCombat, ref z);
+                    WorldPosition wp = new WorldPosition(scene, new Vec3(cand.x, cand.y, z));
+                    if (wp.IsValid && wp.GetNavMesh() != UIntPtr.Zero)
+                    {
+                        return wp;
+                    }
+                }
+            }
+
+            // Shorter fallback (10m) if jammed right in a map corner
+            for (int i = 0; i < anglesRad.Length; i++)
+            {
+                float c = (float)Math.Cos(anglesRad[i]);
+                float s = (float)Math.Sin(anglesRad[i]);
+                Vec2 rot = new Vec2(escapeDir.x * c - escapeDir.y * s, escapeDir.x * s + escapeDir.y * c);
+                Vec2 cand = origin + rot * 10.0f;
+
+                if (Mission.Current != null && Mission.Current.IsPositionInsideBoundaries(cand))
+                {
+                    float z = 0f;
+                    scene.GetHeightAtPoint(cand, BodyFlags.CommonCollisionExcludeFlagsForCombat, ref z);
+                    WorldPosition wp = new WorldPosition(scene, new Vec3(cand.x, cand.y, z));
+                    if (wp.IsValid && wp.GetNavMesh() != UIntPtr.Zero)
+                    {
+                        return wp;
+                    }
+                }
+            }
+
+            return WorldPosition.Invalid;
+        }
+
+        private void UpdateHoldFireKeepBowsReady()
+        {
+            if (Mission == null || Mission.Teams == null)
+            {
+                return;
+            }
+
+            var teams = Mission.Teams;
+            for (int t = 0; t < teams.Count; t++)
+            {
+                Team team = teams[t];
+                if (team == null || !team.IsValid || team.FormationsIncludingEmpty == null)
+                {
+                    continue;
+                }
+
+                var forms = team.FormationsIncludingEmpty;
+                for (int f = 0; f < forms.Count; f++)
+                {
+                    Formation form = forms[f];
+                    if (form == null || form.CountOfUnits <= 0)
+                    {
+                        continue;
+                    }
+                    if (form.FiringOrder.OrderEnum != FiringOrder.RangedWeaponUsageOrderEnum.HoldYourFire)
+                    {
+                        continue;
+                    }
+
+                    var units = form.UnitsWithoutLooseDetachedOnes;
+                    if (units == null || units.Count == 0)
+                    {
+                        continue;
+                    }
+
+                    for (int u = 0; u < units.Count; u++)
+                    {
+                        Agent agent = units[u] as Agent;
+                        if (agent == null || !agent.IsActive() || !agent.IsHuman || !agent.IsAIControlled || agent.IsMainAgent || agent.Equipment == null)
+                        {
+                            continue;
+                        }
+
+                        CommonAIComponent ai = agent.CommonAIComponent;
+                        if (ai != null && (ai.IsRetreating || ai.IsPanicked))
+                        {
+                            continue;
+                        }
+
+                        EquipmentIndex bowSlot = FindBowOrCrossbowSlotWithAmmo(agent);
+                        if (bowSlot == EquipmentIndex.None)
+                        {
+                            continue;
+                        }
+
+                        if (agent.GetPrimaryWieldedItemIndex() == bowSlot)
+                        {
+                            continue;
+                        }
+
+                        // Let archers pull melee if an active enemy is dangerously close (<= 6.5m)
+                        _nearbyBuffer.Clear();
+                        Mission.GetNearbyEnemyAgents(agent.Position.AsVec2, 6.5f, agent.Team, _nearbyBuffer);
+                        bool enemyInMeleeDanger = false;
+                        for (int e = 0; e < _nearbyBuffer.Count; e++)
+                        {
+                            Agent en = _nearbyBuffer[e];
+                            if (en != null && en.IsActive() && en.IsHuman)
+                            {
+                                enemyInMeleeDanger = true;
+                                break;
+                            }
+                        }
+
+                        if (!enemyInMeleeDanger)
+                        {
+                            agent.TryToWieldWeaponInSlot(bowSlot, Agent.WeaponWieldActionType.Instant, false);
+                        }
+                    }
+                }
+            }
+        }
+
+        private static EquipmentIndex FindBowOrCrossbowSlotWithAmmo(Agent agent)
+        {
+            EquipmentIndex bowSlot = EquipmentIndex.None;
+            ItemObject.ItemTypeEnum neededAmmoType = ItemObject.ItemTypeEnum.Invalid;
+            bool hasMatchingAmmo = false;
+
+            for (EquipmentIndex s = EquipmentIndex.Weapon0; s <= EquipmentIndex.Weapon3; s++)
+            {
+                MissionWeapon w = agent.Equipment[s];
+                if (w.IsEmpty || w.Item == null)
+                {
+                    continue;
+                }
+
+                ItemObject.ItemTypeEnum t = w.Item.ItemType;
+                if (t == ItemObject.ItemTypeEnum.Bow)
+                {
+                    bowSlot = s;
+                    neededAmmoType = ItemObject.ItemTypeEnum.Arrows;
+                }
+                else if (t == ItemObject.ItemTypeEnum.Crossbow)
+                {
+                    bowSlot = s;
+                    neededAmmoType = ItemObject.ItemTypeEnum.Bolts;
+                }
+            }
+
+            if (bowSlot == EquipmentIndex.None)
+            {
+                return EquipmentIndex.None;
+            }
+
+            for (EquipmentIndex s = EquipmentIndex.Weapon0; s <= EquipmentIndex.Weapon3; s++)
+            {
+                MissionWeapon w = agent.Equipment[s];
+                if (!w.IsEmpty && w.Item != null && w.Item.ItemType == neededAmmoType && w.Amount > 0)
+                {
+                    hasMatchingAmmo = true;
+                    break;
+                }
+            }
+
+            return hasMatchingAmmo ? bowSlot : EquipmentIndex.None;
         }
 
         private void LogErrorOnce(Exception ex)

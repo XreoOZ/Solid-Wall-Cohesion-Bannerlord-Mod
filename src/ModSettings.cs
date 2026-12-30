@@ -54,6 +54,11 @@ namespace SolidWallCohesion
         private bool _enableDisadvantageAntiBait = true;
         private bool _enableTacticalWithdrawal = true;
 
+        // 6. Skirmish & Archer Realism
+        private bool _enableSkirmishOrderButton = true;
+        private float _skirmishSafeDistance = 32.0f;
+        private bool _keepBowOnHoldFire = true;
+
         private float _closeCohesionRadius = 3.0f;
         private float _supportRadius = 10.0f;
         private float _maxRegimentDrift = 18.0f;
@@ -235,6 +240,10 @@ namespace SolidWallCohesion
             EnableOrganicWaveFrontline = true;
             EnableDisadvantageAntiBait = true;
             EnableTacticalWithdrawal = true;
+
+            EnableSkirmishOrderButton = true;
+            SkirmishSafeDistance = 32.0f;
+            KeepBowOnHoldFire = true;
         }
 
         [SettingPropertyFloatingInteger("Close Cohesion Radius (m)", 1.5f, 6.0f, "0.0 'm'", HintText = "Shoulder-to-shoulder distance to nearest ally.", Order = 0, RequireRestart = false)]
@@ -419,6 +428,30 @@ namespace SolidWallCohesion
         {
             get { return _enableTacticalWithdrawal; }
             set { if (_enableTacticalWithdrawal != value) { _enableTacticalWithdrawal = value; OnPropertyChanged(); } }
+        }
+
+        [SettingPropertyBool("Enable Skirmish Toggle Button (Order Menu)", HintText = "Adds an ON/OFF Skirmish button right next to Fire at Will in the battle order menu for shoot-and-scoot kiting.", Order = 0, RequireRestart = false)]
+        [SettingPropertyGroup("6. Skirmish & Archer Realism", GroupOrder = 5)]
+        public bool EnableSkirmishOrderButton
+        {
+            get { return _enableSkirmishOrderButton; }
+            set { if (_enableSkirmishOrderButton != value) { _enableSkirmishOrderButton = value; OnPropertyChanged(); } }
+        }
+
+        [SettingPropertyFloatingInteger("Skirmish Safe Distance (Infantry)", 18.0f, 65.0f, "0 'm'", HintText = "Distance at which skirmishing units shoot-and-scoot away from approaching infantry (cavalry triggers at 1.45x this distance).", Order = 1, RequireRestart = false)]
+        [SettingPropertyGroup("6. Skirmish & Archer Realism", GroupOrder = 5)]
+        public float SkirmishSafeDistance
+        {
+            get { return _skirmishSafeDistance; }
+            set { if (_skirmishSafeDistance != value) { _skirmishSafeDistance = value; OnPropertyChanged(); } }
+        }
+
+        [SettingPropertyBool("Hold Fire: Keep Bows Drawn (No Melee Swap)", HintText = "When Fire at Will is OFF, archers and crossbowmen keep holding their bow/crossbow ready (unless an enemy closes within 6.5m) instead of swapping to melee weapons.", Order = 2, RequireRestart = false)]
+        [SettingPropertyGroup("6. Skirmish & Archer Realism", GroupOrder = 5)]
+        public bool KeepBowOnHoldFire
+        {
+            get { return _keepBowOnHoldFire; }
+            set { if (_keepBowOnHoldFire != value) { _keepBowOnHoldFire = value; OnPropertyChanged(); } }
         }
     }
 }

@@ -6,7 +6,9 @@ using HarmonyLib;
 using TaleWorlds.Core;
 using TaleWorlds.Engine;
 using TaleWorlds.Library;
+using TaleWorlds.Localization;
 using TaleWorlds.MountAndBlade;
+using TaleWorlds.MountAndBlade.ViewModelCollection.Order.Visual;
 using TaleWorlds.MountAndBlade.ViewModelCollection.OrderOfBattle;
 
 namespace SolidWallCohesion
@@ -1091,6 +1093,161 @@ namespace SolidWallCohesion
                 }
             }
             return count;
+        }
+    }
+
+    // =========================================================================
+    // 5. TOGGLEABLE SKIRMISH BUTTON RIGHT NEXT TO "FIRE AT WILL"
+    // =========================================================================
+    internal sealed class ToggleSkirmishVisualOrder : VisualOrder
+    {
+        public ToggleSkirmishVisualOrder()
+            : base("order_movement_skirmish")
+        {
+        }
+
+        public override TextObject GetName(OrderController orderController)
+        {
+            return new TextObject("{=!}Skirmish", null);
+        }
+
+        public override bool IsTargeted()
+        {
+            return false;
+        }
+
+        public override void ExecuteOrder(OrderController orderController, VisualOrderExecutionParameters executionParameters)
+        {
+            if (orderController == null || orderController.SelectedFormations == null || orderController.SelectedFormations.Count == 0)
+            {
+                return;
+            }
+
+            var selected = orderController.SelectedFormations;
+            bool allOn = true;
+            for (int i = 0; i < selected.Count; i++)
+            {
+                Formation f = selected[i];
+                if (f != null && !SolidWallCohesionBehavior.IsFormationSkirmishing(f))
+                {
+                    allOn = false;
+                    break;
+                }
+            }
+
+            bool turningOn = !allOn;
+            for (int i = 0; i < selected.Count; i++)
+            {
+                Formation f = selected[i];
+                if (f != null)
+                {
+                    SolidWallCohesionBehavior.SetFormationSkirmishing(f, turningOn);
+                }
+            }
+
+            InformationManager.DisplayMessage(new InformationMessage(turningOn ? "Skirmish Mode: ON" : "Skirmish Mode: OFF"));
+        }
+
+        protected override bool? OnGetFormationHasOrder(Formation formation)
+        {
+            return SolidWallCohesionBehavior.IsFormationSkirmishing(formation);
+        }
+    }
+
+    internal sealed class SkirmishVisualOrderSet : VisualOrderSet
+    {
+        private readonly ToggleSkirmishVisualOrder _order = new ToggleSkirmishVisualOrder();
+
+        public SkirmishVisualOrderSet()
+        {
+            AddOrder(_order);
+        }
+
+        public override bool IsSoloOrder
+        {
+            get { return true; }
+        }
+
+        public override string StringId
+        {
+            get { return "order_toggle_skirmish"; }
+        }
+
+        public override string IconId
+        {
+            get { return "order_movement_skirmish"; }
+        }
+
+        public override TextObject GetName(OrderController orderController)
+        {
+            return _order.GetName(orderController);
+        }
+    }
+
+    [HarmonyPatch(typeof(VisualOrderFactory), "GetOrders")]
+    internal static class InjectSkirmishToggleOrderPatch
+    {
+        [HarmonyPostfix]
+        [HarmonyPriority(Priority.Last)]
+        private static void Postfix(ref MBReadOnlyList<VisualOrderSet> __result)
+        {
+            try
+            {
+                if (__result == null || __result.Count == 0)
+                {
+                    return;
+                }
+
+                ModSettings cfg = ModSettings.Instance;
+                if (cfg != null && (!cfg.EnableMod || !cfg.EnableSkirmishOrderButton))
+                {
+                    return;
+                }
+
+                if (Mission.Current == null || Mission.Current.CombatType != Mission.MissionCombatType.Combat)
+                {
+                    return;
+                }
+
+                int fireIdx = -1;
+                for (int i = 0; i < __result.Count; i++)
+                {
+                    VisualOrderSet s = __result[i];
+                    if (s == null)
+                    {
+                        continue;
+                    }
+                    if (s.StringId == "order_toggle_skirmish")
+                    {
+                        return;
+                    }
+                    if (fireIdx < 0 && s.StringId != null && s.StringId.IndexOf("fire", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        fireIdx = i;
+                    }
+                }
+
+                MBList<VisualOrderSet> newList = new MBList<VisualOrderSet>();
+                for (int i = 0; i < __result.Count; i++)
+                {
+                    newList.Add(__result[i]);
+                    if (i == fireIdx)
+                    {
+                        newList.Add(new SkirmishVisualOrderSet());
+                    }
+                }
+
+                if (fireIdx < 0)
+                {
+                    newList.Add(new SkirmishVisualOrderSet());
+                }
+
+                __result = newList;
+            }
+            catch (Exception ex)
+            {
+                SubModule.Log("InjectSkirmishToggleOrderPatch error: " + ex);
+            }
         }
     }
 }
