@@ -1374,17 +1374,12 @@ namespace SolidWallCohesion
                     continue;
                 }
 
-                float lastSwitch;
-                if (_lastWeaponSwitchTime.TryGetValue(agent.Index, out lastSwitch) && (now - lastSwitch) < 5.0f)
-                {
-                    continue;
-                }
-
                 // Collect all pure melee weapons carried by this soldier (handles 2 spears, spear+sword, pike+spear+sword, etc.)
                 int meleeCount = 0;
                 EquipmentIndex currentSlot = agent.GetPrimaryWieldedItemIndex();
                 float currentLenM = wielded.CurrentUsageItem.WeaponLength / 100.0f;
                 bool currentIsPolearm = wielded.CurrentUsageItem.IsPolearm || currentLenM >= 1.50f;
+                bool carriesPolearm = currentIsPolearm;
 
                 for (int s = (int)EquipmentIndex.Weapon0; s <= (int)EquipmentIndex.Weapon3; s++)
                 {
@@ -1395,6 +1390,11 @@ namespace SolidWallCohesion
                         w.CurrentUsageItem.WeaponLength > 0)
                     {
                         meleeCount++;
+                        float wLenM = w.CurrentUsageItem.WeaponLength / 100.0f;
+                        if (w.CurrentUsageItem.IsPolearm || wLenM >= 1.50f)
+                        {
+                            carriesPolearm = true;
+                        }
                     }
                 }
 
@@ -1405,7 +1405,7 @@ namespace SolidWallCohesion
 
                 Vec2 pos = agent.Position.AsVec2;
                 _nearbyBuffer.Clear();
-                Mission.GetNearbyEnemyAgents(pos, 5.5f, agent.Team, _nearbyBuffer);
+                Mission.GetNearbyEnemyAgents(pos, 12.0f, agent.Team, _nearbyBuffer);
 
                 float closestDistSq = float.MaxValue;
                 for (int j = 0; j < _nearbyBuffer.Count; j++)
@@ -1428,15 +1428,31 @@ namespace SolidWallCohesion
 
                 float dist = (float)Math.Sqrt(closestDistSq);
 
-                // Check if CURRENT weapon already fits this distance (with +/- 0.18m hysteresis -> ZERO oscillation loop!)
+                // Compute current weapon comfort band
                 float curMinComfort = currentIsPolearm ? (currentLenM * 0.55f) : 0.0f;
                 float curMaxReach = currentLenM + 0.35f;
-                if (dist >= (curMinComfort - 0.18f) && dist <= (curMaxReach + 0.18f))
+                bool jammedPolearm = currentIsPolearm && dist < curMinComfort;
+                bool wantApproachingSpear = dist > 5.5f && !currentIsPolearm && carriesPolearm;
+                bool wantSpearInBand = !currentIsPolearm && carriesPolearm && dist >= 1.15f;
+
+                // Fast cooldown (1.2s) when jammed too close with a spear so troops draw short sidearm immediately;
+                // normal cooldown (4.0s) otherwise to prevent swap oscillation.
+                float requiredCooldown = jammedPolearm ? 1.2f : 4.0f;
+                float lastSwitch;
+                if (_lastWeaponSwitchTime.TryGetValue(agent.Index, out lastSwitch) && (now - lastSwitch) < requiredCooldown)
                 {
                     continue;
                 }
 
-                // Current weapon is genuinely too short or too long/crowded for this enemy distance -> pick the best fitting melee slot!
+                // Skip swap if current weapon already fits cleanly AND we don't prefer switching to a carried spear
+                if (!jammedPolearm && !wantApproachingSpear && !wantSpearInBand &&
+                    dist >= (curMinComfort - 0.18f) && dist <= (curMaxReach + 0.18f))
+                {
+                    continue;
+                }
+
+                // Prefer spear/polearm when approaching or at effective spear range;
+                // fallback immediately to the SHORTEST usable non-polearm weapon when too close to deal spear damage!
                 EquipmentIndex bestSlot = EquipmentIndex.None;
                 float bestScore = -999f;
 
@@ -1460,10 +1476,20 @@ namespace SolidWallCohesion
                     float maxReach = lenM + 0.35f;
 
                     float score;
-                    if (dist >= minComfort && dist <= maxReach)
+                    if (dist > 5.5f)
                     {
-                        // Fits cleanly! Prefer longest comfortable weapon (gives reach advantage without crowding)
-                        score = 100.0f + lenM;
+                        // Approaching: strictly prefer drawing spear/polearm before contact!
+                        score = isPolearm ? (120.0f + lenM) : (100.0f - lenM);
+                    }
+                    else if ((jammedPolearm || dist < 1.15f) && !isPolearm && dist <= maxReach)
+                    {
+                        // Too close for spear to deal damage -> fallback to SHORTEST usable melee sidearm!
+                        score = 110.0f - lenM;
+                    }
+                    else if (dist >= minComfort && dist <= maxReach)
+                    {
+                        // Effective damage range: strictly prefer polearm/spear over sidearm!
+                        score = isPolearm ? (120.0f + lenM) : (100.0f + lenM);
                     }
                     else if (dist < minComfort)
                     {
