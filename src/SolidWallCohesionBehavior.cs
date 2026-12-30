@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Reflection;
 using TaleWorlds.Core;
@@ -10,15 +11,13 @@ namespace SolidWallCohesion
 {
     public class SolidWallCohesionBehavior : MissionBehavior
     {
-        private const float PostDeploymentDelay = 1.5f;
-        private const float FastControlInterval = 0.10f;
+        private const float PostDeploymentDelay = 1.0f;
         private const float CohesionCheckInterval = 0.50f;
         private const float WeaponSwitchInterval = 0.60f;
         private const float OddsCheckInterval = 1.00f;
         private const float WidthSyncInterval = 2.00f;
 
         private const float OverwhelmMoraleShock = 18.0f;
-        private const float ProjectileInactivityTimeout = 3.5f;
 
         private static ModSettings Cfg
         {
@@ -30,11 +29,7 @@ namespace SolidWallCohesion
         private static bool EnableWidthMatching { get { return Cfg != null && Cfg.EnableWidthMatching; } }
         private static bool EnableAIAutoShieldWall { get { return Cfg == null || Cfg.EnableAIAutoShieldWall; } }
         private static bool EnableOverwhelmRout { get { return Cfg == null || Cfg.EnableOverwhelmRout; } }
-        private static bool EnableCombatSpacing { get { return Cfg == null || Cfg.EnableCombatSpacing; } }
         private static bool ShowMoraleBar { get { return Cfg == null || Cfg.ShowMoraleBar; } }
-        private static bool ShieldWallStayStill { get { return Cfg == null || Cfg.ShieldWallStayStill; } }
-        private static bool AIInfantryAdvanceInsteadOfCharge { get { return Cfg == null || Cfg.AIInfantryAdvanceInsteadOfCharge; } }
-        private static bool AIDepleteProjectilesFirst { get { return Cfg == null || Cfg.AIDepleteProjectilesFirst; } }
         private static bool PreferLongestMeleeWeapon { get { return Cfg == null || Cfg.PreferLongestMeleeWeapon; } }
 
         private static float CloseCohesionRadius { get { return Cfg != null ? Cfg.CloseCohesionRadius : 3.0f; } }
@@ -50,14 +45,17 @@ namespace SolidWallCohesion
         private static int GlobalRoutRatio { get { return Cfg != null ? Cfg.GlobalRoutRatio : 4; } }
         private static float WidthMatchDepthFactor { get { return Cfg != null ? Cfg.WidthMatchDepthFactor : 0.40f; } }
         private static float MinCombatSpacing { get { return Cfg != null ? Cfg.MinCombatSpacing : 2.5f; } }
-        private static float ShieldWallInfantryTriggerDist { get { return Cfg != null ? Cfg.ShieldWallInfantryTriggerDist : 50.0f; } }
-        private static float ShieldWallRangedTriggerDist { get { return Cfg != null ? Cfg.ShieldWallRangedTriggerDist : 140.0f; } }
 
         private static readonly FieldInfo MovementOrderField =
             typeof(Formation).GetField("_movementOrder", BindingFlags.Instance | BindingFlags.NonPublic);
 
+        // Thread-safe caches read by MovementOrder.GetPositionAux (worker threads) and BehaviorSolidWallInfantry
+        private static readonly ConcurrentDictionary<Formation, float> CachedCombatGaps =
+            new ConcurrentDictionary<Formation, float>();
+        private static readonly ConcurrentDictionary<Formation, float> UnderMissileFireUntil =
+            new ConcurrentDictionary<Formation, float>();
+
         private float _postDeployTimer;
-        private float _fastTimer;
         private float _cohesionTimer;
         private float _weaponSwitchTimer;
         private float _oddsTimer;
@@ -71,20 +69,37 @@ namespace SolidWallCohesion
         private int _enemyWaveringCount;
 
         private readonly MBList<Agent> _nearbyBuffer = new MBList<Agent>();
-        private readonly HashSet<int> _scriptedAgents = new HashSet<int>();
-        private readonly HashSet<int> _targetDisabledAgents = new HashSet<int>();
         private readonly Dictionary<Formation, Agent> _formationAnchors = new Dictionary<Formation, Agent>();
-        private readonly Dictionary<Formation, WorldPosition> _projectileHoldPositions = new Dictionary<Formation, WorldPosition>();
-        private readonly Dictionary<Formation, float> _projectileLastActiveTime = new Dictionary<Formation, float>();
-        private readonly Dictionary<Formation, int> _projectileLastThrownCount = new Dictionary<Formation, int>();
-        private readonly HashSet<Formation> _projectileHoldCompleted = new HashSet<Formation>();
-        private readonly Dictionary<Formation, float> _underMissileFireUntil = new Dictionary<Formation, float>();
         private readonly Dictionary<Formation, float> _lastWidthChangeTime = new Dictionary<Formation, float>();
         private readonly Dictionary<int, float> _lastWeaponSwitchTime = new Dictionary<int, float>();
 
         public override MissionBehaviorType BehaviorType
         {
             get { return MissionBehaviorType.Other; }
+        }
+
+        internal static float GetCachedFormationCombatGap(Formation form)
+        {
+            if (form != null)
+            {
+                float cached;
+                if (CachedCombatGaps.TryGetValue(form, out cached))
+                {
+                    return cached;
+                }
+            }
+            float slider = MinCombatSpacing;
+            return Math.Min(slider, 2.0f);
+        }
+
+        internal static bool IsFormationUnderMissileThreat(Formation form, float now)
+        {
+            if (form == null)
+            {
+                return false;
+            }
+            float until;
+            return UnderMissileFireUntil.TryGetValue(form, out until) && now <= until;
         }
 
         public override void AfterStart()
@@ -97,6 +112,8 @@ namespace SolidWallCohesion
         {
             base.OnDeploymentFinished();
             TrySubscribeOrderController();
+            EnsureAllFormationsHaveSolidWallBehavior();
+            RefreshFormationCombatGapCache();
         }
 
         public override void OnRemoveBehavior()
@@ -116,6 +133,34 @@ namespace SolidWallCohesion
         // =====================================================================
         // EVENT-DRIVEN HOOKS (0ms REACTION, ZERO POLLING LATENCY)
         // =====================================================================
+        private void EnsureAllFormationsHaveSolidWallBehavior()
+        {
+            if (Mission == null || Mission.Teams == null)
+            {
+                return;
+            }
+            try
+            {
+                var teams = Mission.Teams;
+                for (int t = 0; t < teams.Count; t++)
+                {
+                    Team team = teams[t];
+                    if (team == null || !team.IsValid || team.FormationsIncludingEmpty == null)
+                    {
+                        continue;
+                    }
+                    var forms = team.FormationsIncludingEmpty;
+                    for (int f = 0; f < forms.Count; f++)
+                    {
+                        AIInfantryBehaviorGuard.EnsureSolidWallBehaviorAdded(forms[f]);
+                    }
+                }
+            }
+            catch
+            {
+            }
+        }
+
         private void TrySubscribeOrderController()
         {
             try
@@ -164,36 +209,16 @@ namespace SolidWallCohesion
 
             try
             {
-                for (int f = 0; f < appliedFormations.Count; f++)
+                if (orderType == OrderType.FallBack)
                 {
-                    Formation form = appliedFormations[f];
-                    if (form == null)
+                    for (int f = 0; f < appliedFormations.Count; f++)
                     {
-                        continue;
-                    }
-
-                    // Instant release on Move/FallBack/Charge/Loose/Scatter so player formations react on the exact same frame
-                    var units = form.UnitsWithoutLooseDetachedOnes;
-                    if (units != null)
-                    {
-                        for (int i = 0; i < units.Count; i++)
+                        Formation form = appliedFormations[f];
+                        if (form != null)
                         {
-                            Agent a = units[i] as Agent;
-                            if (a != null)
-                            {
-                                ReleaseScriptedIfNeeded(a);
-                                if (orderType == OrderType.Charge || orderType == OrderType.ChargeWithTarget ||
-                                    orderType == OrderType.ArrangementLoose || orderType == OrderType.ArrangementScatter)
-                                {
-                                    RestoreTargetSelectionIfNeeded(a);
-                                }
-                            }
+                            // Keep shields pointed directly at the enemy while falling back
+                            form.SetFacingOrder(FacingOrder.FacingOrderLookAtEnemy);
                         }
-                    }
-
-                    if (orderType == OrderType.FallBack)
-                    {
-                        form.SetFacingOrder(FacingOrder.FacingOrderLookAtEnemy);
                     }
                 }
             }
@@ -218,8 +243,7 @@ namespace SolidWallCohesion
                     Formation form = victim.Formation;
                     if (form.IsAIControlled && form.QuerySystem != null && form.QuerySystem.IsInfantryFormation)
                     {
-                        // Organically flag this AI infantry formation as taking missile fire -> raises Shield Wall immediately
-                        _underMissileFireUntil[form] = Mission.CurrentTime + 8.0f;
+                        UnderMissileFireUntil[form] = Mission.CurrentTime + 8.0f;
                     }
                 }
             }
@@ -233,33 +257,24 @@ namespace SolidWallCohesion
             base.OnAgentRemoved(affectedAgent, affectorAgent, agentState, blow);
             if (affectedAgent != null)
             {
-                int idx = affectedAgent.Index;
-                _scriptedAgents.Remove(idx);
-                _targetDisabledAgents.Remove(idx);
-                _lastWeaponSwitchTime.Remove(idx);
+                _lastWeaponSwitchTime.Remove(affectedAgent.Index);
             }
         }
 
         private void ResetState()
         {
             _postDeployTimer = 0f;
-            _fastTimer = 0f;
             _cohesionTimer = 0f;
             _weaponSwitchTimer = 0f;
             _oddsTimer = 0f;
             _widthSyncTimer = 0f;
             _hasLoggedError = false;
             _nearbyBuffer.Clear();
-            _scriptedAgents.Clear();
-            _targetDisabledAgents.Clear();
             _formationAnchors.Clear();
-            _projectileHoldPositions.Clear();
-            _projectileLastActiveTime.Clear();
-            _projectileLastThrownCount.Clear();
-            _projectileHoldCompleted.Clear();
-            _underMissileFireUntil.Clear();
             _lastWidthChangeTime.Clear();
             _lastWeaponSwitchTime.Clear();
+            CachedCombatGaps.Clear();
+            UnderMissileFireUntil.Clear();
         }
 
         public override void OnMissionTick(float dt)
@@ -291,24 +306,14 @@ namespace SolidWallCohesion
 
             try
             {
-                _fastTimer += dt;
-                if (_fastTimer >= FastControlInterval)
-                {
-                    _fastTimer = 0f;
-                    if (isField)
-                    {
-                        EnforceAIInfantryDisciplineAndProjectiles();
-                        if (EnableCombatSpacing)
-                        {
-                            UpdateCombatSpacingTick();
-                        }
-                    }
-                }
-
                 _cohesionTimer += dt;
                 if (_cohesionTimer >= CohesionCheckInterval)
                 {
                     _cohesionTimer = 0f;
+                    if (isField)
+                    {
+                        RefreshFormationCombatGapCache();
+                    }
                     UpdateInfantryCohesionAndMorale(isField);
                 }
 
@@ -354,415 +359,144 @@ namespace SolidWallCohesion
         }
 
         // =====================================================================
-        // 1. REAL-TIME STATE MACHINE: PROJECTILE PHASE & SHIELD WALL DISCIPLINE
+        // 1. THREAD-SAFE WEAPON-REACH GAP CACHE (MAIN THREAD -> USED BY ENGINE)
         // =====================================================================
-        private void EnforceAIInfantryDisciplineAndProjectiles()
+        private void RefreshFormationCombatGapCache()
         {
             var teams = Mission.Teams;
-            if (teams == null || Mission.Scene == null)
+            if (teams == null)
             {
                 return;
             }
 
-            float now = Mission.CurrentTime;
-
+            float maxSliderCap = MinCombatSpacing;
             for (int t = 0; t < teams.Count; t++)
             {
                 Team team = teams[t];
-                if (team == null || !team.IsValid)
+                if (team == null || !team.IsValid || team.FormationsIncludingEmpty == null)
                 {
                     continue;
                 }
 
                 var forms = team.FormationsIncludingEmpty;
-                if (forms == null)
-                {
-                    continue;
-                }
-
                 for (int f = 0; f < forms.Count; f++)
                 {
                     Formation form = forms[f];
-                    if (form == null ||
-                        form.CountOfUnits < 10 ||
-                        form.QuerySystem == null ||
-                        !form.QuerySystem.IsInfantryFormation)
+                    if (form == null || form.CountOfUnits <= 0 || form.QuerySystem == null || !form.QuerySystem.IsInfantryFormation)
                     {
                         continue;
                     }
 
-                    MovementOrder.MovementOrderEnum orderEnum = GetMovementOrderEnum(form);
-
-                    if (orderEnum == MovementOrder.MovementOrderEnum.FallBack)
+                    // Keep FallBack formations facing the enemy cleanly
+                    if (GetMovementOrderEnum(form) == MovementOrder.MovementOrderEnum.FallBack)
                     {
                         form.SetFacingOrder(FacingOrder.FacingOrderLookAtEnemy);
-                        ClearProjectileHold(form);
-                        continue;
                     }
 
-                    if (!form.IsAIControlled)
-                    {
-                        continue;
-                    }
-
-                    // A. Real-Time Projectile Phase (no rigid 30s timer — driven by live throwing activity + enemy distance!)
-                    bool inProjectileHold = false;
-                    if (AIDepleteProjectilesFirst && !_projectileHoldCompleted.Contains(form))
-                    {
-                        bool currentlyHolding = _projectileHoldPositions.ContainsKey(form);
-                        int thrownUnitsCount;
-                        int sampledCount;
-                        CountThrownAmmo(form, out thrownUnitsCount, out sampledCount);
-
-                        Vec2 myPos = form.QuerySystem.AverageAllyPosition;
-                        float closestEnemyDist = GetClosestEnemyDistance(form.Team.Side, myPos);
-
-                        // Exit immediately if enemy rushes in (<= 14m) or moves out of throwing range (> 38m)
-                        bool inEffectiveRange = closestEnemyDist > 14.0f && closestEnemyDist <= 36.0f;
-                        int minPct = currentlyHolding ? 4 : 12;
-                        bool hasAmmo = sampledCount > 0 && (thrownUnitsCount * 100 >= sampledCount * minPct);
-
-                        bool inactiveTooLong = false;
-                        if (currentlyHolding)
-                        {
-                            int prevCount;
-                            _projectileLastThrownCount.TryGetValue(form, out prevCount);
-
-                            // Active if engine reports throwing/ranged attack OR ammo count actually dropped
-                            bool isActivelyThrowing = form.QuerySystem.MakingRangedAttackRatio > 0.01f || thrownUnitsCount < prevCount;
-                            if (isActivelyThrowing)
-                            {
-                                _projectileLastActiveTime[form] = now;
-                                _projectileLastThrownCount[form] = thrownUnitsCount;
-                            }
-                            else
-                            {
-                                float lastActive;
-                                _projectileLastActiveTime.TryGetValue(form, out lastActive);
-                                if (now - lastActive >= ProjectileInactivityTimeout)
-                                {
-                                    inactiveTooLong = true;
-                                }
-                            }
-                        }
-
-                        if (inEffectiveRange && hasAmmo && !inactiveTooLong)
-                        {
-                            inProjectileHold = true;
-                            WorldPosition holdPos;
-                            if (!currentlyHolding)
-                            {
-                                float z = 0f;
-                                Mission.Scene.GetHeightAtPoint(myPos, BodyFlags.CommonCollisionExcludeFlagsForCombat, ref z);
-                                holdPos = new WorldPosition(Mission.Scene, new Vec3(myPos.x, myPos.y, z));
-                                if (!IsValidNavPos(holdPos))
-                                {
-                                    holdPos = form.CreateNewOrderWorldPosition(WorldPosition.WorldPositionEnforcedCache.NavMeshVec3);
-                                }
-                                _projectileHoldPositions[form] = holdPos;
-                                _projectileLastActiveTime[form] = now;
-                                _projectileLastThrownCount[form] = thrownUnitsCount;
-                            }
-                            else
-                            {
-                                holdPos = _projectileHoldPositions[form];
-                            }
-
-                            // Use Line so all ranks actually throw accurately (ShieldWall blocks throwing!)
-                            if (form.ArrangementOrder.OrderEnum == ArrangementOrder.ArrangementOrderEnum.ShieldWall)
-                            {
-                                form.SetArrangementOrder(ArrangementOrder.ArrangementOrderLine);
-                            }
-
-                            if (IsValidNavPos(holdPos))
-                            {
-                                form.SetMovementOrder(MovementOrder.MovementOrderMove(holdPos));
-                            }
-                            else
-                            {
-                                form.SetMovementOrder(MovementOrder.MovementOrderStop);
-                            }
-                            form.SetFiringOrder(FiringOrder.FiringOrderFireAtWill);
-                            form.SetFacingOrder(FacingOrder.FacingOrderLookAtEnemy);
-                            continue;
-                        }
-                        else if (currentlyHolding)
-                        {
-                            // Throwing done (ammo empty, enemy rushed <= 14m, or blocked/inactive for 3.5s) -> ShieldWall + Advance!
-                            ClearProjectileHold(form);
-                            _projectileHoldCompleted.Add(form);
-                            form.SetMovementOrder(MovementOrder.MovementOrderAdvance);
-                            if (EnableAIAutoShieldWall && form.ArrangementOrder.OrderEnum != ArrangementOrder.ArrangementOrderEnum.ShieldWall)
-                            {
-                                form.SetArrangementOrder(ArrangementOrder.ArrangementOrderShieldWall);
-                            }
-                            continue;
-                        }
-                    }
-
-                    // B. Event-driven + proximity Shield Wall (raises immediately on missile hits or when closing in)
-                    if (!inProjectileHold && EnableAIAutoShieldWall && ShouldHoldShieldWallNow(form, now))
-                    {
-                        if (form.ArrangementOrder.OrderEnum != ArrangementOrder.ArrangementOrderEnum.ShieldWall)
-                        {
-                            form.SetArrangementOrder(ArrangementOrder.ArrangementOrderShieldWall);
-                        }
-                    }
-
-                    // C. Fallback safeguard: if any mod still forces Charge on AI infantry, convert to Advance + ShieldWall
-                    bool isCharge = orderEnum == MovementOrder.MovementOrderEnum.Charge ||
-                                    orderEnum == MovementOrder.MovementOrderEnum.ChargeToTarget;
-                    if (isCharge && AIInfantryAdvanceInsteadOfCharge)
-                    {
-                        form.SetMovementOrder(MovementOrder.MovementOrderAdvance);
-                        if (EnableAIAutoShieldWall && form.ArrangementOrder.OrderEnum != ArrangementOrder.ArrangementOrderEnum.ShieldWall)
-                        {
-                            form.SetArrangementOrder(ArrangementOrder.ArrangementOrderShieldWall);
-                        }
-                    }
+                    float gap = ComputeFormationWeaponGapMainThread(form, maxSliderCap);
+                    CachedCombatGaps[form] = gap;
                 }
             }
         }
 
-        private void ClearProjectileHold(Formation form)
+        private static float ComputeFormationWeaponGapMainThread(Formation form, float maxSliderCap)
         {
-            _projectileHoldPositions.Remove(form);
-            _projectileLastActiveTime.Remove(form);
-            _projectileLastThrownCount.Remove(form);
-        }
-
-        private float GetClosestEnemyDistance(BattleSideEnum mySide, Vec2 myPos)
-        {
-            float bestDistSq = float.MaxValue;
-            var teams = Mission.Teams;
-            if (teams == null)
-            {
-                return float.MaxValue;
-            }
-
-            for (int t = 0; t < teams.Count; t++)
-            {
-                Team other = teams[t];
-                if (other == null || !other.IsValid || other.Side == mySide)
-                {
-                    continue;
-                }
-
-                var forms = other.FormationsIncludingEmpty;
-                if (forms == null)
-                {
-                    continue;
-                }
-
-                for (int f = 0; f < forms.Count; f++)
-                {
-                    Formation ef = forms[f];
-                    if (ef != null && ef.CountOfUnits > 0 && ef.QuerySystem != null)
-                    {
-                        float dSq = myPos.DistanceSquared(ef.QuerySystem.AverageAllyPosition);
-                        if (dSq < bestDistSq)
-                        {
-                            bestDistSq = dSq;
-                        }
-                    }
-                }
-            }
-
-            return bestDistSq < float.MaxValue ? (float)Math.Sqrt(bestDistSq) : float.MaxValue;
-        }
-
-        private void CountThrownAmmo(Formation form, out int withAmmo, out int sampled)
-        {
-            withAmmo = 0;
-            sampled = 0;
             var units = form.UnitsWithoutLooseDetachedOnes;
             if (units == null || units.Count == 0)
             {
-                return;
+                return Math.Min(maxSliderCap, 1.8f);
             }
 
-            int step = Math.Max(1, units.Count / 20);
+            int sampled = 0;
+            int spearCount = 0;
+            float spearReachSum = 0f;
+            float shortReachSum = 0f;
+            int shortCount = 0;
+
+            int step = Math.Max(1, units.Count / 24);
             for (int i = 0; i < units.Count; i += step)
             {
                 Agent a = units[i] as Agent;
-                if (a != null && a.IsActive() && a.IsHuman && a.Equipment != null)
-                {
-                    sampled++;
-                    if (a.Equipment.ContainsThrownWeapon())
-                    {
-                        withAmmo++;
-                    }
-                }
-            }
-        }
-
-        // =====================================================================
-        // 2. WEAPON-REACH & FRONT-SECTOR COMBAT SPACING (NO FLANK SPINNING!)
-        // =====================================================================
-        private void UpdateCombatSpacingTick()
-        {
-            if (Mission == null || Mission.Scene == null)
-            {
-                return;
-            }
-
-            var agents = Mission.Agents;
-            if (agents == null)
-            {
-                return;
-            }
-
-            float maxSliderSpacing = MinCombatSpacing;
-
-            for (int i = 0; i < agents.Count; i++)
-            {
-                Agent agent = agents[i];
-                if (!IsEligibleInfantry(agent))
+                if (a == null || !a.IsActive() || !a.IsHuman || a.HasMount)
                 {
                     continue;
                 }
 
-                Formation form = agent.Formation;
-                if (IsLooseOrScatter(form) || _projectileHoldPositions.ContainsKey(form))
+                float reach = GetBestOrWieldedMeleeReachMeters(a);
+                sampled++;
+                if (reach >= 1.50f)
                 {
-                    ReleaseScriptedIfNeeded(agent);
-                    continue;
-                }
-
-                MovementOrder.MovementOrderEnum orderEnum = GetMovementOrderEnum(form);
-                bool isAdvancingOrCharging =
-                    orderEnum == MovementOrder.MovementOrderEnum.Advance ||
-                    orderEnum == MovementOrder.MovementOrderEnum.Charge ||
-                    orderEnum == MovementOrder.MovementOrderEnum.ChargeToTarget;
-
-                bool isShieldWallHold = ShieldWallStayStill &&
-                    form.ArrangementOrder.OrderEnum == ArrangementOrder.ArrangementOrderEnum.ShieldWall &&
-                    orderEnum != MovementOrder.MovementOrderEnum.FallBack &&
-                    (!form.OrderPositionIsValid || form.QuerySystem.AverageAllyPosition.DistanceSquared(form.OrderPosition) <= 16.0f);
-
-                if (!isAdvancingOrCharging && !isShieldWallHold)
-                {
-                    ReleaseScriptedIfNeeded(agent);
-                    continue;
-                }
-
-                if (!agent.CanBeAssignedForScriptedMovement())
-                {
-                    continue;
-                }
-
-                // Front-rank leash: prevent front rank from getting dragged > 2.5m ahead of formation slots during enemy FallBack
-                if (EnableRegroupPullBack &&
-                    orderEnum != MovementOrder.MovementOrderEnum.Charge &&
-                    orderEnum != MovementOrder.MovementOrderEnum.ChargeToTarget &&
-                    form.OrderPositionIsValid)
-                {
-                    WorldPosition slotPos = form.GetOrderPositionOfUnit(agent);
-                    if (slotPos.IsValid && agent.Position.AsVec2.DistanceSquared(slotPos.AsVec2) > 6.25f)
-                    {
-                        ReleaseScriptedIfNeeded(agent);
-                        if (!_targetDisabledAgents.Contains(agent.Index))
-                        {
-                            agent.SetAutomaticTargetSelection(false);
-                            _targetDisabledAgents.Add(agent.Index);
-                        }
-                        if (agent.GetTargetAgent() != null)
-                        {
-                            agent.InvalidateTargetAgent();
-                        }
-                        continue;
-                    }
-                }
-
-                float weaponReach = GetWieldedMeleeReachMeters(agent);
-                float desiredSpacing;
-                if (weaponReach >= 1.50f)
-                {
-                    desiredSpacing = Math.Min(maxSliderSpacing, weaponReach + 0.35f);
-                    if (desiredSpacing < 1.55f) desiredSpacing = 1.55f;
+                    spearCount++;
+                    spearReachSum += reach;
                 }
                 else
                 {
-                    desiredSpacing = Math.Min(1.25f, Math.Max(0.95f, weaponReach + 0.20f));
+                    shortCount++;
+                    shortReachSum += reach;
                 }
+            }
 
-                float releaseDist = desiredSpacing + 0.30f;
-                Vec2 pos = agent.Position.AsVec2;
-                Vec2 formDir = form.Direction;
-                if (formDir.LengthSquared < 0.001f)
+            if (sampled == 0)
+            {
+                return Math.Min(maxSliderCap, 1.8f);
+            }
+
+            // If >= 40% of the regiment fights with spears/polearms -> hold spear reach (clamped by MCM slider)
+            if (spearCount * 100 >= sampled * 40)
+            {
+                float avgSpear = spearReachSum / spearCount;
+                float spearGap = Math.Min(maxSliderCap, avgSpear + 0.25f);
+                if (spearGap < 1.45f) spearGap = 1.45f;
+                return spearGap;
+            }
+
+            // Short sword / axe regiment -> close enough that short weapons always strike cleanly
+            float avgShort = shortCount > 0 ? (shortReachSum / shortCount) : 1.0f;
+            float shortGap = avgShort + 0.15f;
+            if (shortGap < 0.95f) shortGap = 0.95f;
+            else if (shortGap > 1.25f) shortGap = 1.25f;
+            return Math.Min(maxSliderCap, shortGap);
+        }
+
+        private static float GetBestOrWieldedMeleeReachMeters(Agent agent)
+        {
+            if (agent == null)
+            {
+                return 1.0f;
+            }
+
+            MissionWeapon wielded = agent.WieldedWeapon;
+            if (!wielded.IsEmpty && wielded.CurrentUsageItem != null && wielded.CurrentUsageItem.IsMeleeWeapon && wielded.CurrentUsageItem.WeaponLength > 0)
+            {
+                return wielded.CurrentUsageItem.WeaponLength / 100.0f;
+            }
+
+            // If currently holding a javelin/thrown weapon, inspect melee slots for reach estimate
+            if (agent.Equipment != null)
+            {
+                int bestLen = 0;
+                for (int s = (int)EquipmentIndex.Weapon0; s <= (int)EquipmentIndex.Weapon3; s++)
                 {
-                    formDir = new Vec2(agent.LookDirection.x, agent.LookDirection.y);
-                }
-                formDir.Normalize();
-
-                _nearbyBuffer.Clear();
-                Mission.GetNearbyEnemyAgents(pos, releaseDist, agent.Team, _nearbyBuffer);
-
-                Agent closestFrontEnemy = null;
-                float bestDistSq = releaseDist * releaseDist;
-                for (int j = 0; j < _nearbyBuffer.Count; j++)
-                {
-                    Agent enemy = _nearbyBuffer[j];
-                    if (enemy != null && enemy.IsActive() && enemy.IsHuman && !enemy.HasMount)
+                    MissionWeapon w = agent.Equipment[(EquipmentIndex)s];
+                    if (!w.IsEmpty && w.CurrentUsageItem != null && w.CurrentUsageItem.IsMeleeWeapon && !w.CurrentUsageItem.IsShield && !w.CurrentUsageItem.IsRangedWeapon)
                     {
-                        CommonAIComponent eAi = enemy.CommonAIComponent;
-                        if (eAi == null || (!eAi.IsRetreating && !eAi.IsPanicked))
+                        if (w.CurrentUsageItem.WeaponLength > bestLen)
                         {
-                            Vec2 delta = enemy.Position.AsVec2 - pos;
-                            float dSq = delta.LengthSquared;
-                            if (dSq < bestDistSq && dSq > 0.001f)
-                            {
-                                // Only hold spacing against enemies in front sector (dot > 0.20) so flankers don't spin the wall 180°
-                                float invLen = 1.0f / (float)Math.Sqrt(dSq);
-                                float dot = (delta.x * invLen) * formDir.x + (delta.y * invLen) * formDir.y;
-                                if (dot > 0.20f)
-                                {
-                                    bestDistSq = dSq;
-                                    closestFrontEnemy = enemy;
-                                }
-                            }
+                            bestLen = w.CurrentUsageItem.WeaponLength;
                         }
                     }
                 }
-
-                if (closestFrontEnemy == null)
+                if (bestLen > 0)
                 {
-                    ReleaseScriptedIfNeeded(agent);
-                    continue;
-                }
-
-                Vec2 toEnemy = closestFrontEnemy.Position.AsVec2 - pos;
-                if (toEnemy.LengthSquared < 0.001f)
-                {
-                    toEnemy = formDir;
-                }
-                toEnemy.Normalize();
-                float faceAngle = toEnemy.RotationInRadians;
-
-                WorldPosition holdPos = agent.GetWorldPosition();
-                if (IsValidNavPos(holdPos))
-                {
-                    agent.SetScriptedPositionAndDirection(ref holdPos, faceAngle, false, Agent.AIScriptedFrameFlags.DoNotRun);
-                    _scriptedAgents.Add(agent.Index);
+                    return bestLen / 100.0f;
                 }
             }
-        }
 
-        private float GetWieldedMeleeReachMeters(Agent agent)
-        {
-            if (agent != null)
-            {
-                MissionWeapon w = agent.WieldedWeapon;
-                if (!w.IsEmpty && w.CurrentUsageItem != null && w.CurrentUsageItem.IsMeleeWeapon && w.CurrentUsageItem.WeaponLength > 0)
-                {
-                    return w.CurrentUsageItem.WeaponLength / 100.0f;
-                }
-            }
             return 1.0f;
         }
 
         // =====================================================================
-        // 2B. SMART SPEAR/SWORD SWITCHING (HYSTERESIS + 4s COOLDOWN)
+        // 2. SMART SPEAR/SWORD SWITCHING (HYSTERESIS + 4s COOLDOWN)
         // =====================================================================
         private void UpdateSmartMeleeWeaponSelection()
         {
@@ -781,11 +515,7 @@ namespace SolidWallCohesion
                     continue;
                 }
 
-                if (_projectileHoldPositions.ContainsKey(agent.Formation))
-                {
-                    continue;
-                }
-
+                // Never interrupt a soldier actively holding/aiming a thrown or ranged weapon
                 MissionWeapon wielded = agent.WieldedWeapon;
                 if (!wielded.IsEmpty && wielded.CurrentUsageItem != null && wielded.CurrentUsageItem.IsRangedWeapon)
                 {
@@ -874,7 +604,7 @@ namespace SolidWallCohesion
         }
 
         // =====================================================================
-        // 3. COHESION, ANTI-RAMBO & MORALE SCALING
+        // 3. COHESION, SURGICAL ANTI-BAIT (NO TARGET LOCKOUT!) & MORALE SCALING
         // =====================================================================
         private void UpdateInfantryCohesionAndMorale(bool isField)
         {
@@ -898,8 +628,6 @@ namespace SolidWallCohesion
                 Agent agent = agents[i];
                 if (!IsEligibleInfantry(agent))
                 {
-                    ReleaseScriptedIfNeeded(agent);
-                    RestoreTargetSelectionIfNeeded(agent);
                     continue;
                 }
 
@@ -922,9 +650,8 @@ namespace SolidWallCohesion
                 bool isLooseOrScatter = IsLooseOrScatter(formation);
                 float effectiveMaxDrift = Math.Max(MaxRegimentDrift, formation.Width * 0.65f + 10.0f);
                 bool farFromRegiment = hasValidAnchor && distToRegiment > effectiveMaxDrift && formation.CountOfUnits > 5;
-                bool isCharging = IsFormationCharging(formation);
-                bool isolatedFromWall = !isLooseOrScatter && (closeAllies == 0 || supportAllies <= 1);
 
+                // Solid Wall Morale Bonus (ZERO isolation penalty -> prevents bait-desertion cheese)
                 if (ai != null)
                 {
                     if (!farFromRegiment && supportAllies >= 5 && (isLooseOrScatter || closeAllies >= 1))
@@ -957,61 +684,35 @@ namespace SolidWallCohesion
                     }
                 }
 
-                if (!isField)
+                if (!isField || !EnableRegroupPullBack || isLooseOrScatter)
                 {
                     continue;
                 }
 
-                bool holdFormationLine = false;
-                bool targetTooFar = false;
-                if (!isLooseOrScatter && !isCharging && EnableRegroupPullBack && !_projectileHoldPositions.ContainsKey(formation))
+                // Surgical Anti-Bait: drop melee target lock ONLY if enemy is far (> 4.5m) or soldier drifted far from regiment.
+                // NEVER disable SetAutomaticTargetSelection and NEVER freeze via SetScriptedPositionAndDirection!
+                MovementOrder.MovementOrderEnum orderEnum = GetMovementOrderEnum(formation);
+                if (orderEnum == MovementOrder.MovementOrderEnum.Charge ||
+                    orderEnum == MovementOrder.MovementOrderEnum.ChargeToTarget ||
+                    orderEnum == MovementOrder.MovementOrderEnum.FallBack)
                 {
-                    bool driftedFromSlot = false;
-                    if (formation.OrderPositionIsValid)
-                    {
-                        WorldPosition slotPos = formation.GetOrderPositionOfUnit(agent);
-                        if (slotPos.IsValid && agent.Position.AsVec2.DistanceSquared(slotPos.AsVec2) > 2.25f)
-                        {
-                            driftedFromSlot = true;
-                        }
-                    }
-
-                    Agent currentTarget = agent.GetTargetAgent();
-                    if (currentTarget != null && currentTarget.IsActive())
-                    {
-                        if (agent.Position.AsVec2.DistanceSquared(currentTarget.Position.AsVec2) > 9.0f)
-                        {
-                            targetTooFar = true;
-                        }
-                    }
-
-                    holdFormationLine = isolatedFromWall || farFromRegiment || driftedFromSlot;
+                    continue;
                 }
 
-                if (holdFormationLine)
+                MissionWeapon wielded = agent.WieldedWeapon;
+                if (!wielded.IsEmpty && wielded.CurrentUsageItem != null && wielded.CurrentUsageItem.IsRangedWeapon)
                 {
-                    if (!_targetDisabledAgents.Contains(agent.Index))
-                    {
-                        agent.SetAutomaticTargetSelection(false);
-                        _targetDisabledAgents.Add(agent.Index);
-                    }
-                    if (agent.GetTargetAgent() != null)
+                    continue;
+                }
+
+                Agent currentTarget = agent.GetTargetAgent();
+                if (currentTarget != null && currentTarget.IsActive())
+                {
+                    float targetDistSq = agent.Position.AsVec2.DistanceSquared(currentTarget.Position.AsVec2);
+                    if (farFromRegiment || targetDistSq > 20.25f) // > 4.5m -> drop far bait chase; stay in wall!
                     {
                         agent.InvalidateTargetAgent();
                     }
-                }
-                else
-                {
-                    if (targetTooFar && agent.GetTargetAgent() != null)
-                    {
-                        agent.InvalidateTargetAgent();
-                    }
-                    RestoreTargetSelectionIfNeeded(agent);
-                }
-
-                if (isLooseOrScatter || !EnableCombatSpacing)
-                {
-                    ReleaseScriptedIfNeeded(agent);
                 }
             }
 
@@ -1209,14 +910,12 @@ namespace SolidWallCohesion
                             {
                                 ai.Morale = Math.Max(WaveringMoraleFloor, ai.Morale - OverwhelmMoraleShock * 0.5f);
                                 agent.Formation = fallbackRegiment;
-                                ReleaseScriptedIfNeeded(agent);
                             }
                             else
                             {
                                 ai.Morale = Math.Max(0f, ai.Morale - OverwhelmMoraleShock);
                                 if (ai.Morale <= 0f)
                                 {
-                                    ReleaseScriptedIfNeeded(agent);
                                     if (ai.CanPanic())
                                     {
                                         ai.Panic();
@@ -1303,7 +1002,7 @@ namespace SolidWallCohesion
         }
 
         // =====================================================================
-        // 5. OPTIONAL WIDTH MATCHING & EVENT+PROXIMITY SHIELDWALL CHECK
+        // 5. OPTIONAL WIDTH MATCHING & LIVE MORALE BAR HUD
         // =====================================================================
         private void UpdateFormationWidthMatching()
         {
@@ -1372,73 +1071,6 @@ namespace SolidWallCohesion
                     }
                 }
             }
-        }
-
-        private bool ShouldHoldShieldWallNow(Formation form, float now)
-        {
-            if (form == null || form.Team == null || form.QuerySystem == null)
-            {
-                return false;
-            }
-
-            // Event-driven: raised immediately if actually taking missile hits
-            float underFireUntil;
-            if (_underMissileFireUntil.TryGetValue(form, out underFireUntil) && now <= underFireUntil)
-            {
-                return true;
-            }
-
-            Vec2 myPos = form.QuerySystem.AverageAllyPosition;
-            float infDistSq = ShieldWallInfantryTriggerDist * ShieldWallInfantryTriggerDist;
-            float rangedDistSq = ShieldWallRangedTriggerDist * ShieldWallRangedTriggerDist;
-
-            var teams = Mission.Teams;
-            if (teams == null)
-            {
-                return false;
-            }
-
-            for (int t = 0; t < teams.Count; t++)
-            {
-                Team enemyTeam = teams[t];
-                if (enemyTeam == null || !enemyTeam.IsValid || enemyTeam.Side == form.Team.Side)
-                {
-                    continue;
-                }
-
-                var enemyForms = enemyTeam.FormationsIncludingEmpty;
-                if (enemyForms == null)
-                {
-                    continue;
-                }
-
-                for (int f = 0; f < enemyForms.Count; f++)
-                {
-                    Formation ef = enemyForms[f];
-                    if (ef == null || ef.CountOfUnits <= 0 || ef.QuerySystem == null)
-                    {
-                        continue;
-                    }
-
-                    float dSq = myPos.DistanceSquared(ef.QuerySystem.AverageAllyPosition);
-                    if (ef.QuerySystem.IsRangedFormation || ef.QuerySystem.IsRangedCavalryFormation)
-                    {
-                        if (dSq <= rangedDistSq)
-                        {
-                            return true;
-                        }
-                    }
-                    else if (ef.QuerySystem.IsInfantryFormation)
-                    {
-                        if (dSq <= infDistSq)
-                        {
-                            return true;
-                        }
-                    }
-                }
-            }
-
-            return false;
         }
 
         private float GetLargestOpposingInfantryWidth(BattleSideEnum mySide, out int bestCount)
@@ -1545,7 +1177,6 @@ namespace SolidWallCohesion
                     Agent a = activeAgents[i];
                     if (a != null && a.IsActive() && a.IsHuman && a.IsAIControlled && !a.IsMainAgent)
                     {
-                        ReleaseScriptedIfNeeded(a);
                         CommonAIComponent ai = a.CommonAIComponent;
                         if (ai != null && !ai.IsRetreating && !ai.IsPanicked)
                         {
@@ -1589,13 +1220,6 @@ namespace SolidWallCohesion
                    arr == ArrangementOrder.ArrangementOrderEnum.Scatter;
         }
 
-        private bool IsFormationCharging(Formation formation)
-        {
-            var e = GetMovementOrderEnum(formation);
-            return e == MovementOrder.MovementOrderEnum.Charge ||
-                   e == MovementOrder.MovementOrderEnum.ChargeToTarget;
-        }
-
         private bool IsEligibleInfantry(Agent agent)
         {
             if (agent == null || !agent.IsActive() || !agent.IsHuman || !agent.IsAIControlled || agent.IsMainAgent)
@@ -1626,36 +1250,6 @@ namespace SolidWallCohesion
             }
 
             return true;
-        }
-
-        private bool IsValidNavPos(WorldPosition pos)
-        {
-            return pos.IsValid && pos.GetNavMesh() != UIntPtr.Zero;
-        }
-
-        private void ReleaseScriptedIfNeeded(Agent agent)
-        {
-            if (agent != null && _scriptedAgents.Contains(agent.Index))
-            {
-                _scriptedAgents.Remove(agent.Index);
-                if (agent.IsActive() && agent.IsAIControlled)
-                {
-                    agent.SetScriptedFlags(Agent.AIScriptedFrameFlags.None);
-                    agent.DisableScriptedMovement();
-                }
-            }
-        }
-
-        private void RestoreTargetSelectionIfNeeded(Agent agent)
-        {
-            if (agent != null && _targetDisabledAgents.Contains(agent.Index))
-            {
-                _targetDisabledAgents.Remove(agent.Index);
-                if (agent.IsActive() && agent.IsAIControlled)
-                {
-                    agent.SetAutomaticTargetSelection(true);
-                }
-            }
         }
 
         private void LogErrorOnce(Exception ex)
