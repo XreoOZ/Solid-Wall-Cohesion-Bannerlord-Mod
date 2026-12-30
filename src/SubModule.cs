@@ -887,10 +887,10 @@ namespace SolidWallCohesion
                         }
                     }
 
-                    // Counter-strike morale shock on reckless chargers getting hammered by a disciplined wall
-                    if (victim.CommonAIComponent != null && !victim.IsMainAgent && newDmg >= 10)
+                    // Mild morale wear on reckless chargers taking solid counter-hits (floor 20 so casualties, not instant panic, cause routs)
+                    if (victim.CommonAIComponent != null && !victim.IsMainAgent && newDmg >= 12 && victim.CommonAIComponent.Morale > 20.0f)
                     {
-                        victim.CommonAIComponent.Morale = Math.Max(0f, victim.CommonAIComponent.Morale - 3.5f);
+                        victim.CommonAIComponent.Morale = Math.Max(20.0f, victim.CommonAIComponent.Morale - 1.0f);
                     }
                 }
             }

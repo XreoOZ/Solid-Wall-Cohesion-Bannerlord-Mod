@@ -403,6 +403,7 @@ namespace SolidWallCohesion
             if (_state == WallState.Approach)
             {
                 _isHoldingShieldWall = underMissileThreat || withinInfantryTrigger;
+                Vec2 approachFacing = ComputeAcyclicWallFacing(Formation, target, dirToEnemy, centerDist);
 
                 if (edgeGap <= 28.0f)
                 {
@@ -413,7 +414,7 @@ namespace SolidWallCohesion
                         _isHoldingShieldWall = true;
                         WorldPosition hold = GetOrCreateHoldPosition(myCenter);
                         CurrentOrder = MovementOrder.MovementOrderMove(hold);
-                        CurrentFacingOrder = FacingOrder.FacingOrderLookAtDirection(dirToEnemy);
+                        CurrentFacingOrder = FacingOrder.FacingOrderLookAtDirection(approachFacing);
                         return;
                     }
                     TransitionTo(WallState.EngageLine, now, myCenter);
@@ -422,13 +423,13 @@ namespace SolidWallCohesion
                 {
                     float deviation = Formation.CachedFormationIntegrityData.DeviationOfPositionsExcludeFarAgents;
                     float legDist = deviation > 4.5f ? 10.0f : 26.0f;
-                    Vec2 engageCenter = ComputeEngagementCenter(enemyCenter, dirToEnemy, enemyHalfExtent, myHalfDepth, combatGap);
+                    Vec2 engageCenter = ComputeEngagementCenter(enemyCenter, approachFacing, enemyHalfExtent, myHalfDepth, combatGap);
                     float distToEngage = myCenter.Distance(engageCenter);
                     Vec2 stepTarget2D = distToEngage > legDist ? (myCenter + dirToEnemy * legDist) : engageCenter;
 
                     WorldPosition stepWp = MakeSafeWorldPosition(Mission.Current.Scene, stepTarget2D, Formation);
                     CurrentOrder = MovementOrder.MovementOrderMove(stepWp);
-                    CurrentFacingOrder = FacingOrder.FacingOrderLookAtDirection(dirToEnemy);
+                    CurrentFacingOrder = FacingOrder.FacingOrderLookAtDirection(approachFacing);
                     return;
                 }
             }
@@ -447,21 +448,22 @@ namespace SolidWallCohesion
                 return;
             }
 
-            // PARALLEL WALL ALIGNMENT:
-            // When facing an enemy wall head-on (<= 38m), snap facing parallel to -enemyFacing
-            // so left wing, center, and right wing share the exact same gap (ZERO "X" crossing!).
-            Vec2 wallFacing = ComputeParallelWallFacing(target, dirToEnemy, centerDist);
+            // ACYCLIC PARALLEL WALL ALIGNMENT (ZERO MUTUAL-ROTATION "X" CROSSING!):
+            // Only the subordinate/smaller/AI wall snaps parallel to the larger/player anchor wall,
+            // preventing two walls from chasing each other's facing into an X!
+            Vec2 wallFacing = ComputeAcyclicWallFacing(Formation, target, dirToEnemy, centerDist);
 
-            // Measure TRUE front-rank-to-front-rank gap along the parallel wall normal (88th-percentile front shield row!)
-            // plus closing-velocity brake so two advancing walls stop cleanly without overshooting into kissing range!
+            // CORRIDOR-FILTERED FRONT PROJECTION:
+            // When 150 men face a 70m-wide 300-man line, ONLY measure enemy soldiers inside our front corridor
+            // so far-flank wings never distort the frontline distance or pull the wall into an X!
             float centerNormalDist = Vec2.DotProduct(enemyCenter - myCenter, wallFacing);
-            float myFrontProj = MeasureFrontProjection(Formation, wallFacing);
-            float enemyFrontProj = MeasureFrontProjection(target, -wallFacing);
+            float myFrontProj = MeasureCorridorFrontProjection(Formation, myCenter, wallFacing, Formation.Width * 0.5f + 8.0f);
+            float enemyFrontProj = MeasureCorridorFrontProjection(target, myCenter, -wallFacing, Math.Max(10.0f, Formation.Width * 0.5f + 5.0f));
             float trueFrontGap = centerNormalDist - myFrontProj - enemyFrontProj;
 
-            // Detect if the opposing formation is moving backward away from us (e.g. FallBack / kiting)
+            // Detect if the opposing formation is genuinely backing away (ignore knockback jitter when already in melee!)
             float enemyAwaySpeed = Vec2.DotProduct(target.CachedCurrentVelocity, wallFacing);
-            bool enemyBackingUp = enemyAwaySpeed > 0.30f;
+            bool enemyBackingUp = enemyAwaySpeed > 0.45f && trueFrontGap > combatGap;
 
             Vec2 relVel = target.CachedCurrentVelocity - Formation.CachedCurrentVelocity;
             float closingSpeed = Math.Max(0f, -Vec2.DotProduct(relVel, wallFacing));
@@ -714,32 +716,63 @@ namespace SolidWallCohesion
         }
 
         /// <summary>
-        /// Returns parallel wall facing (-enemyFacing) when confronting an opposing wall head-on (&lt;= 38m),
-        /// preventing diagonal "X" crossings where one wing kisses while the other wing has a huge gap.
-        /// Falls back to dirToEnemy for distant approaches or flank/rear attacks.
+        /// Acyclic parallel wall facing that eliminates the mutual-rotation "X" crossing bug!
+        /// - A player-controlled formation keeps its own drawn wall orientation (if facing the enemy) or dirToEnemy,
+        ///   NEVER twisting wildly to chase an angled smaller AI wall.
+        /// - An AI formation (or the smaller formation in AI-vs-AI) aligns cleanly parallel to -enemy.Direction
+        ///   when confronting an opposing wall head-on (&lt;= 46m).
         /// </summary>
-        internal static Vec2 ComputeParallelWallFacing(Formation enemy, Vec2 dirToEnemy, float centerDist)
+        internal static Vec2 ComputeAcyclicWallFacing(Formation myForm, Formation enemy, Vec2 dirToEnemy, float centerDist)
         {
-            if (centerDist <= 38.0f && enemy != null && enemy.CountOfUnits >= 8)
+            if (myForm == null || enemy == null || enemy.CountOfUnits < 8)
+            {
+                return dirToEnemy;
+            }
+
+            // Player-commanded formations act as the geometric anchor: preserve their own line facing
+            // if it roughly faces the enemy (dot > 0.65), otherwise face dirToEnemy cleanly.
+            if (!myForm.IsAIControlled)
+            {
+                Vec2 myDir = myForm.Direction;
+                if (myDir.IsValid && myDir.LengthSquared > 0.01f)
+                {
+                    myDir.Normalize();
+                    if (Vec2.DotProduct(myDir, dirToEnemy) >= 0.65f)
+                    {
+                        return myDir;
+                    }
+                }
+                return dirToEnemy;
+            }
+
+            // AI formation: snap parallel to -enemyFacing when confronting a player wall OR a larger/equal AI wall
+            bool enemyIsAnchor = !enemy.IsAIControlled ||
+                                 enemy.CountOfUnits > myForm.CountOfUnits ||
+                                 (enemy.CountOfUnits == myForm.CountOfUnits && enemy.Team != null && enemy.Team.Side == BattleSideEnum.Attacker);
+
+            if (enemyIsAnchor && centerDist <= 48.0f)
             {
                 Vec2 enemyFacing = enemy.Direction;
                 if (enemyFacing.IsValid && enemyFacing.LengthSquared > 0.01f)
                 {
                     enemyFacing.Normalize();
-                    if (Vec2.DotProduct(-enemyFacing, dirToEnemy) > 0.55f)
+                    // Wide tolerance (0.45 -> ~63 deg) so a smaller AI wall always aligns parallel to a wide player line!
+                    if (Vec2.DotProduct(-enemyFacing, dirToEnemy) > 0.45f)
                     {
                         return -enemyFacing;
                     }
                 }
             }
+
             return dirToEnemy;
         }
 
         /// <summary>
-        /// Measures the actual 88th-percentile front-rank distance from CachedAveragePosition along the given axis.
-        /// Much more accurate than Depth/2 when rear ranks lag or casualties thin the formation.
+        /// Measures the 88th-percentile front-rank distance from form.CachedAveragePosition along `axis`,
+        /// filtered strictly to soldiers inside the lateral corridor centered on `corridorOrigin`.
+        /// Prevents wide 300-man flank wings from distorting frontline distance against a 150-man wall!
         /// </summary>
-        internal static float MeasureFrontProjection(Formation form, Vec2 axis)
+        internal static float MeasureCorridorFrontProjection(Formation form, Vec2 corridorOrigin, Vec2 axis, float corridorHalfWidth)
         {
             if (form == null)
             {
@@ -753,27 +786,45 @@ namespace SolidWallCohesion
                 return Clamp(form.Depth * 0.5f, 0.8f, 6.0f);
             }
 
-            List<float> projs = new List<float>(32);
-            int step = Math.Max(1, units.Count / 32);
+            Vec2 rightVec = axis.RightVec();
+            if (rightVec.LengthSquared > 0.001f)
+            {
+                rightVec.Normalize();
+            }
+
+            List<float> corridorProjs = new List<float>(32);
+            List<float> fallbackProjs = new List<float>(32);
+            int step = Math.Max(1, units.Count / 48);
             for (int i = 0; i < units.Count; i += step)
             {
                 Agent a = units[i] as Agent;
-                if (a != null && a.IsActive() && a.IsHuman && !a.HasMount)
+                if (a == null || !a.IsActive() || !a.IsHuman || a.HasMount)
                 {
-                    projs.Add(Vec2.DotProduct(a.Position.AsVec2 - center, axis));
+                    continue;
+                }
+
+                Vec2 pos = a.Position.AsVec2;
+                float proj = Vec2.DotProduct(pos - center, axis);
+                fallbackProjs.Add(proj);
+
+                float latDist = Math.Abs(Vec2.DotProduct(pos - corridorOrigin, rightVec));
+                if (latDist <= corridorHalfWidth)
+                {
+                    corridorProjs.Add(proj);
                 }
             }
 
-            if (projs.Count == 0)
+            List<float> active = corridorProjs.Count >= 4 ? corridorProjs : fallbackProjs;
+            if (active.Count == 0)
             {
                 return Clamp(form.Depth * 0.5f, 0.8f, 6.0f);
             }
 
-            projs.Sort();
-            int p88 = (int)(projs.Count * 0.88f);
+            active.Sort();
+            int p88 = (int)(active.Count * 0.88f);
             if (p88 < 0) p88 = 0;
-            if (p88 >= projs.Count) p88 = projs.Count - 1;
-            return Clamp(projs[p88], 0.4f, 8.0f);
+            if (p88 >= active.Count) p88 = active.Count - 1;
+            return Clamp(active[p88], 0.4f, 6.5f);
         }
 
         internal static Vec2 ComputeEngagementCenter(

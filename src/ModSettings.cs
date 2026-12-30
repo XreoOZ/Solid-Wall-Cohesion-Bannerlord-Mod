@@ -46,7 +46,7 @@ namespace SolidWallCohesion
         private int _wallFrontalDamageReduction = 35;
         private int _wallCounterDamageBonus = 35;
         private int _wallKnockbackChance = 50;
-        private float _chargeExhaustionMoraleShock = 3.0f;
+        private float _chargeExhaustionMoraleShock = 0.6f;
         private bool _enableAntiWrapWidthBrace = true;
 
         private float _closeCohesionRadius = 3.0f;
@@ -322,7 +322,7 @@ namespace SolidWallCohesion
             set { if (_wallKnockbackChance != value) { _wallKnockbackChance = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyFloatingInteger("Charge Exhaustion Morale Drain", 0.0f, 8.0f, "0.0", HintText = "Morale drained per 0.5s from reckless Chargers grinding frontally against an unbroken disciplined wall.", Order = 4, RequireRestart = false)]
+        [SettingPropertyFloatingInteger("Charge Exhaustion Morale Drain", 0.0f, 4.0f, "0.0", HintText = "Gentle morale wear per 0.5s on reckless Chargers grinding against a braced wall (capped at Wavering floor so they fight and bleed instead of instant-routing).", Order = 4, RequireRestart = false)]
         [SettingPropertyGroup("5. Anti-Charge Wall Realism", GroupOrder = 4)]
         public float ChargeExhaustionMoraleShock
         {

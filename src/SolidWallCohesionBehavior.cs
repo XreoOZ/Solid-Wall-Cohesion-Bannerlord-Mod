@@ -36,7 +36,7 @@ namespace SolidWallCohesion
         private static bool AggressiveShieldWallCombat { get { return Cfg == null || Cfg.AggressiveShieldWallCombat; } }
         private static bool EnableBattleWarcries { get { return Cfg == null || Cfg.EnableBattleWarcries; } }
         private static bool EnableAntiChargeWall { get { return Cfg == null || Cfg.EnableAntiChargeWall; } }
-        private static float ChargeExhaustionMoraleShock { get { return Cfg != null ? Cfg.ChargeExhaustionMoraleShock : 3.0f; } }
+        private static float ChargeExhaustionMoraleShock { get { return Cfg != null ? Cfg.ChargeExhaustionMoraleShock : 0.6f; } }
 
         internal const byte WallStatusNeutral = 0;
         internal const byte WallStatusDisciplinedLine = 1;
@@ -596,18 +596,20 @@ namespace SolidWallCohesion
             }
 
             Vec2 dir = toEnemy / dist;
-            Vec2 wallFacing = BehaviorSolidWallInfantry.ComputeParallelWallFacing(enemy, dir, dist);
+            Vec2 wallFacing = BehaviorSolidWallInfantry.ComputeAcyclicWallFacing(form, enemy, dir, dist);
             float combatGap = GetCachedFormationCombatGap(form);
 
-            // Measure TRUE physical front-rank-to-front-rank gap along parallel wall normal
+            // Corridor-filtered frontline gap anchored on the smaller/opposing enemy wall center
+            // so a super-wide 300-man player line never gets distorted by its far flank tips!
+            float corridorHalfW = Math.Max(10.0f, Math.Min(form.Width, enemy.Width) * 0.5f + 5.0f);
             float centerNormalDist = Vec2.DotProduct(enemyCenter - myCenter, wallFacing);
-            float myFrontProj = BehaviorSolidWallInfantry.MeasureFrontProjection(form, wallFacing);
-            float enemyFrontProj = BehaviorSolidWallInfantry.MeasureFrontProjection(enemy, -wallFacing);
+            float myFrontProj = BehaviorSolidWallInfantry.MeasureCorridorFrontProjection(form, enemyCenter, wallFacing, corridorHalfW);
+            float enemyFrontProj = BehaviorSolidWallInfantry.MeasureCorridorFrontProjection(enemy, enemyCenter, -wallFacing, corridorHalfW);
             float trueFrontGap = centerNormalDist - myFrontProj - enemyFrontProj;
 
-            // Detect if the enemy is actively backing away / giving ground
+            // Detect if the enemy is genuinely backing away (ignore knockback/shuffle jitter when already chest-to-chest!)
             float enemyAwaySpeed = Vec2.DotProduct(enemy.CachedCurrentVelocity, wallFacing);
-            bool enemyBackingUp = enemyAwaySpeed > 0.30f;
+            bool enemyBackingUp = enemyAwaySpeed > 0.45f && trueFrontGap > combatGap;
 
             Vec2 relVel = enemy.CachedCurrentVelocity - form.CachedCurrentVelocity;
             float closingSpeed = Math.Max(0f, -Vec2.DotProduct(relVel, wallFacing));
@@ -1128,7 +1130,8 @@ namespace SolidWallCohesion
                     else enemyWall++;
                 }
 
-                // Charge Exhaustion & Morale Shock: reckless Chargers grinding frontally against an unbroken disciplined wall lose morale!
+                // Gentle Charge Exhaustion wear: softens morale on reckless Chargers bogged down against an unbroken wall,
+                // capped at WaveringMoraleFloor so they fight and bleed from combat penalties instead of instant mass-routing!
                 if (isField && EnableAntiChargeWall && wallStatus == WallStatusRecklessCharger && ai != null && ChargeExhaustionMoraleShock > 0.01f)
                 {
                     int nearbyEnemyWallDefenders = CountNearbyEnemyWallDefenders(agent, 5.5f);
@@ -1140,20 +1143,11 @@ namespace SolidWallCohesion
                         float shock = ChargeExhaustionMoraleShock;
                         if (closeAllies <= 1)
                         {
-                            // Overextended charger surrounded by a wall cracks even faster!
-                            shock *= 1.45f;
+                            shock *= 1.25f;
                         }
-                        ai.Morale = Math.Max(0f, ai.Morale - shock);
-                        if (ai.Morale <= 0f)
+                        if (ai.Morale > WaveringMoraleFloor)
                         {
-                            if (ai.CanPanic())
-                            {
-                                ai.Panic();
-                            }
-                            else
-                            {
-                                ai.Retreat(false);
-                            }
+                            ai.Morale = Math.Max(WaveringMoraleFloor, ai.Morale - shock);
                         }
                     }
                 }
