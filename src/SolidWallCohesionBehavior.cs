@@ -41,7 +41,7 @@ namespace SolidWallCohesion
         private static bool EnableAIArcherAutoSkirmish { get { return Cfg == null || Cfg.EnableAIArcherAutoSkirmish; } }
         private static float SkirmishArcherInfantryDist { get { return Cfg != null ? Cfg.SkirmishArcherInfantryDist : 100.0f; } }
         private static float SkirmishArcherCavalryDist { get { return Cfg != null ? Cfg.SkirmishArcherCavalryDist : 150.0f; } }
-        private static float SkirmishInfantryDist { get { return Cfg != null ? Cfg.SkirmishInfantryDist : 28.0f; } }
+        private static float SkirmishInfantryDist { get { return Cfg != null ? Cfg.SkirmishInfantryDist : 12.0f; } }
         private static bool KeepBowOnHoldFire { get { return Cfg == null || Cfg.KeepBowOnHoldFire; } }
 
         internal const byte WallStatusNeutral = 0;
@@ -2530,7 +2530,7 @@ namespace SolidWallCohesion
             float now = Mission.CurrentTime;
             float archerInfDist = Math.Max(35.0f, SkirmishArcherInfantryDist);
             float archerCavDist = Math.Max(archerInfDist, SkirmishArcherCavalryDist);
-            float infSkirmishDist = Math.Max(15.0f, SkirmishInfantryDist);
+            float infSkirmishDist = Math.Max(6.0f, SkirmishInfantryDist);
             float infSkirmishCavDist = infSkirmishDist * 1.6f;
 
             List<Formation> toRemove = null;

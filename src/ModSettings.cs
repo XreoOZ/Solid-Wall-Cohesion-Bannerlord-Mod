@@ -59,7 +59,7 @@ namespace SolidWallCohesion
         private bool _enableAIArcherAutoSkirmish = true;
         private float _skirmishArcherInfantryDist = 100.0f;
         private float _skirmishArcherCavalryDist = 150.0f;
-        private float _skirmishInfantryDist = 28.0f;
+        private float _skirmishInfantryDist = 12.0f;
         private bool _keepBowOnHoldFire = true;
 
         private float _closeCohesionRadius = 3.0f;
@@ -248,7 +248,7 @@ namespace SolidWallCohesion
             EnableAIArcherAutoSkirmish = true;
             SkirmishArcherInfantryDist = 100.0f;
             SkirmishArcherCavalryDist = 150.0f;
-            SkirmishInfantryDist = 28.0f;
+            SkirmishInfantryDist = 12.0f;
             KeepBowOnHoldFire = true;
         }
 
@@ -468,7 +468,7 @@ namespace SolidWallCohesion
             set { if (_skirmishArcherCavalryDist != value) { _skirmishArcherCavalryDist = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyFloatingInteger("Skirmish Distance: Infantry Skirmishers", 15.0f, 60.0f, "0 'm'", HintText = "Closer safe distance for infantry skirmishers (javelin/thrown) when Skirmish is ON (cavalry triggers at 1.6x this distance, ~45m).", Order = 4, RequireRestart = false)]
+        [SettingPropertyFloatingInteger("Skirmish Distance: Infantry Skirmishers", 6.0f, 40.0f, "0 'm'", HintText = "Closer safe distance for infantry skirmishers (javelin/thrown) when Skirmish is ON (cavalry triggers at 1.6x this distance, ~19m).", Order = 4, RequireRestart = false)]
         [SettingPropertyGroup("6. Skirmish & Archer Realism", GroupOrder = 5)]
         public float SkirmishInfantryDist
         {
