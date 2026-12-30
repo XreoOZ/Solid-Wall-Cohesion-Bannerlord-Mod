@@ -551,13 +551,21 @@ namespace SolidWallCohesion
 
                 if (isShieldWall)
                 {
-                    if (!form.OrderPositionIsValid)
+                    if (IsFormationThrowablePhase(form))
                     {
+                        Vec2 throwEnemyDir = form.QuerySystem.WeightedAverageEnemyPosition - agent.Position.AsVec2;
+                        if (throwEnemyDir.LengthSquared < 0.001f)
+                        {
+                            throwEnemyDir = new Vec2(agent.LookDirection.x, agent.LookDirection.y);
+                        }
+                        throwEnemyDir.Normalize();
+                        agent.LookDirectionAsAngle = throwEnemyDir.RotationInRadians;
+                        agent.SetAutomaticTargetSelection(true);
+                        ReleaseScriptedIfNeeded(agent);
                         continue;
                     }
 
-                    WorldPosition slotPos = form.GetOrderPositionOfUnit(agent);
-                    if (!IsValidNavPos(slotPos))
+                    if (!form.OrderPositionIsValid)
                     {
                         continue;
                     }
@@ -1144,8 +1152,20 @@ namespace SolidWallCohesion
                             bool shouldShieldWall = ShouldHoldShieldWallNow(form, 0f);
                             bool clearlyFarAway = !ShouldHoldShieldWallNow(form, 30f);
 
+                            if (HasInfantryAdvantageForFormation(form))
+                            {
+                                shouldShieldWall = false;
+                            }
+
                             if (shouldShieldWall)
                             {
+                                if (IsFormationThrowablePhase(form))
+                                {
+                                    if (form.IsAIControlled)
+                                    {
+                                        form.SetMovementOrder(MovementOrder.MovementOrderStop);
+                                    }
+                                }
                                 if (KeepTwoHandedInfantryInRearRanks && HasTwoHandedInfantryWithoutShield(form))
                                 {
                                     continue;
@@ -1296,6 +1316,7 @@ namespace SolidWallCohesion
 
                 if (IsFormationThrowablePhase(agent.Formation))
                 {
+                    EquipFormationThrowable(agent);
                     continue;
                 }
 
@@ -1346,6 +1367,60 @@ namespace SolidWallCohesion
                         Agent.WeaponWieldActionType.Instant,
                         false);
                 }
+            }
+        }
+
+        private void EquipFormationThrowable(Agent agent)
+        {
+            if (agent == null)
+            {
+                return;
+            }
+
+            MissionEquipment equipment = agent.Equipment;
+            if (equipment == null)
+            {
+                return;
+            }
+
+            EquipmentIndex[] slots = new[]
+            {
+                EquipmentIndex.Weapon0,
+                EquipmentIndex.Weapon1,
+                EquipmentIndex.Weapon2,
+                EquipmentIndex.Weapon3
+            };
+
+            EquipmentIndex bestSlot = EquipmentIndex.None;
+            int bestLength = -1;
+            for (int i = 0; i < slots.Length; i++)
+            {
+                EquipmentIndex slot = slots[i];
+                MissionWeapon weapon = equipment[slot];
+                if (weapon.IsEmpty ||
+                    weapon.Item == null ||
+                    weapon.Item.PrimaryWeapon == null ||
+                    !weapon.Item.PrimaryWeapon.IsConsumable ||
+                    weapon.Amount <= 0)
+                {
+                    continue;
+                }
+
+                int length = weapon.Item.PrimaryWeapon.WeaponLength;
+                if (length > bestLength)
+                {
+                    bestLength = length;
+                    bestSlot = slot;
+                }
+            }
+
+            if (bestSlot != EquipmentIndex.None &&
+                agent.GetPrimaryWieldedItemIndex() != bestSlot)
+            {
+                agent.TryToWieldWeaponInSlot(
+                    bestSlot,
+                    Agent.WeaponWieldActionType.Instant,
+                    false);
             }
         }
 
@@ -1582,6 +1657,57 @@ namespace SolidWallCohesion
                 }
             }
             return count;
+        }
+
+        private bool HasInfantryAdvantageForFormation(Formation formation)
+        {
+            if (formation == null || formation.Team == null || formation.QuerySystem == null)
+            {
+                return false;
+            }
+
+            float ownCount = formation.CountOfUnits;
+            float enemyCount = 0f;
+            Vec2 ownPosition = formation.QuerySystem.AverageAllyPosition;
+            var teams = Mission.Teams;
+            if (teams == null)
+            {
+                return false;
+            }
+
+            for (int t = 0; t < teams.Count; t++)
+            {
+                Team team = teams[t];
+                if (team == null || !team.IsValid || team.Side == formation.Team.Side)
+                {
+                    continue;
+                }
+
+                var formations = team.FormationsIncludingEmpty;
+                if (formations == null)
+                {
+                    continue;
+                }
+
+                for (int f = 0; f < formations.Count; f++)
+                {
+                    Formation enemyFormation = formations[f];
+                    if (enemyFormation == null ||
+                        enemyFormation.CountOfUnits <= 0 ||
+                        enemyFormation.QuerySystem == null ||
+                        !enemyFormation.QuerySystem.IsInfantryFormation)
+                    {
+                        continue;
+                    }
+
+                    if (ownPosition.DistanceSquared(enemyFormation.QuerySystem.AverageAllyPosition) <= 625f)
+                    {
+                        enemyCount += enemyFormation.CountOfUnits;
+                    }
+                }
+            }
+
+            return ownCount >= enemyCount * 1.15f;
         }
 
         private bool ShouldHoldShieldWallNow(Formation form, float extraBuffer)
