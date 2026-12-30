@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using TaleWorlds.CampaignSystem;
 using TaleWorlds.Core;
 using TaleWorlds.Engine;
 using TaleWorlds.Library;
@@ -33,6 +34,8 @@ namespace SolidWallCohesion
         private static bool EnableCombatSpacing { get { return Cfg == null || Cfg.EnableCombatSpacing; } }
         private static bool ShowMoraleBar { get { return Cfg == null || Cfg.ShowMoraleBar; } }
         private static bool ShieldWallStayStill { get { return Cfg == null || Cfg.ShieldWallStayStill; } }
+        private static bool KeepTwoHandedInfantryInRearRanks { get { return Cfg == null || Cfg.KeepTwoHandedInfantryInRearRanks; } }
+        private static bool PreferLongestMeleeWeapon { get { return Cfg == null || Cfg.PreferLongestMeleeWeapon; } }
 
         private static float CloseCohesionRadius { get { return Cfg != null ? Cfg.CloseCohesionRadius : 3.0f; } }
         private static float GangRadius { get { return Cfg != null ? Cfg.GangRadius : 5.0f; } }
@@ -59,12 +62,17 @@ namespace SolidWallCohesion
         private float _spacingTimer;
         private float _oddsTimer;
         private float _widthSyncTimer;
+        private float _weaponSwitchTimer;
         private bool _hasLoggedError;
 
         private float _allyAvgMorale = 100f;
         private float _enemyAvgMorale = 100f;
         private int _allyWaveringCount;
         private int _enemyWaveringCount;
+        private float _allyIndividualMorale = 100f;
+        private float _enemyIndividualMorale = 100f;
+        private float _allyRegimentMorale = 100f;
+        private float _enemyRegimentMorale = 100f;
 
         private readonly MBList<Agent> _nearbyBuffer = new MBList<Agent>();
         private readonly HashSet<int> _scriptedAgents = new HashSet<int>();
@@ -86,6 +94,7 @@ namespace SolidWallCohesion
             _spacingTimer = 0f;
             _oddsTimer = 0f;
             _widthSyncTimer = 0f;
+            _weaponSwitchTimer = 0f;
             _hasLoggedError = false;
             _nearbyBuffer.Clear();
             _scriptedAgents.Clear();
@@ -178,6 +187,16 @@ namespace SolidWallCohesion
                     }
                 }
 
+                _weaponSwitchTimer += dt;
+                if (_weaponSwitchTimer >= 0.5f)
+                {
+                    _weaponSwitchTimer = 0f;
+                    if (isField && PreferLongestMeleeWeapon)
+                    {
+                        UpdatePreferredMeleeWeaponSelection();
+                    }
+                }
+
                 if (ShowMoraleBar)
                 {
                     DrawMoraleBarHud();
@@ -202,9 +221,13 @@ namespace SolidWallCohesion
             float allySum = 0f;
             int allyTotal = 0;
             int allyWavering = 0;
+            float allyIndividualSum = 0f;
+            float allyRegimentSum = 0f;
             float enemySum = 0f;
             int enemyTotal = 0;
             int enemyWavering = 0;
+            float enemyIndividualSum = 0f;
+            float enemyRegimentSum = 0f;
 
             for (int i = 0; i < agents.Count; i++)
             {
@@ -242,6 +265,16 @@ namespace SolidWallCohesion
                 // 1. Moral Scaling: bonus hanya jika dekat dengan regimen utama (tidak pernah menjatuhkan moral cuma karena terisolasi/terpancing agar tidak bisa di-cheese desertir)
                 if (ai != null)
                 {
+                    float individualMorale = GetIndividualTierMorale(agent);
+                    float regimentMorale = GetRegimentMorale(
+                        formation,
+                        closeAllies,
+                        supportAllies,
+                        farFromRegiment,
+                        isolatedFromWall,
+                        isLooseOrScatter);
+                    float effectiveMorale = individualMorale * 0.40f + regimentMorale * 0.60f;
+
                     if (!farFromRegiment && supportAllies >= 5 && (isLooseOrScatter || closeAllies >= 1))
                     {
                         float maxBoostedMorale = Math.Max(ai.InitialMorale * 1.25f, 100f);
@@ -251,11 +284,20 @@ namespace SolidWallCohesion
                         }
                     }
 
+                    bool severeSituation = isolatedFromWall || farFromRegiment || gangEnemies > gangAllies * 2;
+                    if (severeSituation)
+                    {
+                        ai.Morale = ai.Morale * 0.82f + effectiveMorale * 0.18f;
+                    }
+                    ai.Morale = Math.Max(WaveringMoraleFloor * 0.25f, Math.Min(100f, ai.Morale));
+
                     bool isPlayerSide = agent.Team != null && (agent.Team.IsPlayerTeam || agent.Team.IsPlayerAlly);
                     if (isPlayerSide)
                     {
                         allySum += ai.Morale;
                         allyTotal++;
+                        allyIndividualSum += individualMorale;
+                        allyRegimentSum += regimentMorale;
                         if (ai.Morale <= WaveringMoraleFloor + 5f)
                         {
                             allyWavering++;
@@ -265,6 +307,8 @@ namespace SolidWallCohesion
                     {
                         enemySum += ai.Morale;
                         enemyTotal++;
+                        enemyIndividualSum += individualMorale;
+                        enemyRegimentSum += regimentMorale;
                         if (ai.Morale <= WaveringMoraleFloor + 5f)
                         {
                             enemyWavering++;
@@ -305,7 +349,9 @@ namespace SolidWallCohesion
                         }
                     }
 
-                    holdFormationLine = isolatedFromWall || farFromRegiment || driftedFromSlot;
+                    bool isShieldWall = formation.ArrangementOrder != null &&
+                        formation.ArrangementOrder.OrderEnum == ArrangementOrder.ArrangementOrderEnum.ShieldWall;
+                    holdFormationLine = !isShieldWall && (isolatedFromWall || farFromRegiment || driftedFromSlot);
                 }
 
                 if (holdFormationLine)
@@ -346,8 +392,101 @@ namespace SolidWallCohesion
 
             _allyAvgMorale = allyTotal > 0 ? (allySum / allyTotal) : 0f;
             _allyWaveringCount = allyWavering;
+            _allyIndividualMorale = allyTotal > 0 ? (allyIndividualSum / allyTotal) : 100f;
+            _allyRegimentMorale = allyTotal > 0 ? (allyRegimentSum / allyTotal) : 100f;
             _enemyAvgMorale = enemyTotal > 0 ? (enemySum / enemyTotal) : 0f;
             _enemyWaveringCount = enemyWavering;
+            _enemyIndividualMorale = enemyTotal > 0 ? (enemyIndividualSum / enemyTotal) : 100f;
+            _enemyRegimentMorale = enemyTotal > 0 ? (enemyRegimentSum / enemyTotal) : 100f;
+        }
+
+        private float GetIndividualTierMorale(Agent agent)
+        {
+            if (agent == null)
+            {
+                return 60f;
+            }
+
+            int tier = 0;
+            var character = agent.Character;
+            var characterObject = character as CharacterObject;
+            if (characterObject != null)
+            {
+                tier = characterObject.GetBattleTier();
+            }
+            else if (character != null)
+            {
+                tier = (character.Level - 1) / 10;
+            }
+
+            tier = Math.Max(0, Math.Min(7, tier));
+            return 55f + tier * 7f;
+        }
+
+        private float GetRegimentMorale(
+            Formation formation,
+            int closeAllies,
+            int supportAllies,
+            bool farFromRegiment,
+            bool isolated,
+            bool looseOrScatter)
+        {
+            float morale = 100f;
+
+            if (formation != null)
+            {
+                if (closeAllies >= 5)
+                {
+                    morale += 8f;
+                }
+                else if (closeAllies >= 2)
+                {
+                    morale += 3f;
+                }
+
+                if (formation.ArrangementOrder != null &&
+                    formation.ArrangementOrder.OrderEnum == ArrangementOrder.ArrangementOrderEnum.ShieldWall)
+                {
+                    morale += 5f;
+                }
+
+                float countFactor = formation.CountOfUnitsWithoutDetachedOnes;
+                if (countFactor <= 5)
+                {
+                    morale -= 35f;
+                }
+                else if (countFactor <= 15)
+                {
+                    morale -= 25f;
+                }
+                else if (countFactor <= 30)
+                {
+                    morale -= 12f;
+                }
+            }
+
+            if (farFromRegiment)
+            {
+                morale -= 22f;
+            }
+            if (isolated)
+            {
+                morale -= 18f;
+            }
+            if (looseOrScatter)
+            {
+                morale -= 12f;
+            }
+            if (supportAllies <= 1)
+            {
+                morale -= 15f;
+            }
+            else if (supportAllies < 5)
+            {
+                morale -= 5f;
+            }
+
+            return Math.Max(20f, Math.Min(100f, morale));
         }
 
         private void DrawMoraleBarHud()
@@ -359,8 +498,10 @@ namespace SolidWallCohesion
                 float allyNorm = Math.Max(0f, Math.Min(1f, _allyAvgMorale / 100f));
                 float enemyNorm = Math.Max(0f, Math.Min(1f, _enemyAvgMorale / 100f));
                 Imgui.Text(string.Format("Allies: {0:F0}% | Wavering: {1}", _allyAvgMorale, _allyWaveringCount));
+                Imgui.Text(string.Format("  Individual: {0:F0}% | Regiment: {1:F0}%", _allyIndividualMorale, _allyRegimentMorale));
                 Imgui.ProgressBar(allyNorm);
                 Imgui.Text(string.Format("Enemies: {0:F0}% | Wavering: {1}", _enemyAvgMorale, _enemyWaveringCount));
+                Imgui.Text(string.Format("  Individual: {0:F0}% | Regiment: {1:F0}%", _enemyIndividualMorale, _enemyRegimentMorale));
                 Imgui.ProgressBar(enemyNorm);
                 Imgui.End();
                 Imgui.EndMainThreadScope();
@@ -384,8 +525,6 @@ namespace SolidWallCohesion
             }
 
             float minDist = MinCombatSpacing;
-            float holdBuffer = minDist + 0.35f;
-            float stepBackThreshold = Math.Max(0.5f, minDist - 0.15f);
 
             for (int i = 0; i < agents.Count; i++)
             {
@@ -396,108 +535,194 @@ namespace SolidWallCohesion
                 }
 
                 Formation form = agent.Formation;
+                if (TryKeepFacingEnemyWhileFallingBack(agent, form))
+                {
+                    continue;
+                }
                 if (IsLooseOrScatter(form) || _regroupingAgents.Contains(agent.Index))
                 {
                     continue;
                 }
 
-                // Jika formasi sedang diperintah Move / Follow / FallBack / Stop (bukan Charge/Advance),
-                // kecuali mode ShieldWallStayStill saat sedang berdiri diam menghadapi musuh dekat (< 3.5m)
-                bool isShieldWallHold = ShieldWallStayStill &&
+                bool isShieldWall = form.ArrangementOrder != null &&
                     form.ArrangementOrder.OrderEnum == ArrangementOrder.ArrangementOrderEnum.ShieldWall &&
                     !IsFormationCharging(form) &&
-                    !IsFormationFallingBack(form) &&
-                    (!form.OrderPositionIsValid || form.QuerySystem.AverageAllyPosition.DistanceSquared(form.OrderPosition) <= 16.0f);
+                    !IsFormationFallingBack(form);
 
-                if (!IsFormationAdvancingOrCharging(form) && !isShieldWallHold)
+                if (isShieldWall)
                 {
-                    ReleaseScriptedIfNeeded(agent);
-                    continue;
-                }
-
-                // Charge harus tembus sampai ke musuh — jangan di-pin
-                if (IsFormationCharging(form))
-                {
-                    ReleaseScriptedIfNeeded(agent);
-                    continue;
-                }
-
-                Vec2 pos = agent.Position.AsVec2;
-
-                // Prajurit yang sudah engaged (target aktif dalam jarak melee) dibiarkan fight normal
-                // supaya barisan tetap bisa maneuver & push, bukan freeze bareng musuh
-                Agent currentTarget = agent.GetTargetAgent();
-                if (currentTarget != null && currentTarget.IsActive() &&
-                    pos.DistanceSquared(currentTarget.Position.AsVec2) <= 6.25f)
-                {
-                    ReleaseScriptedIfNeeded(agent);
-                    continue;
-                }
-
-                if (!agent.CanBeAssignedForScriptedMovement())
-                {
-                    continue;
-                }
-
-                float searchRadius = isShieldWallHold ? Math.Max(holdBuffer, 3.2f) : holdBuffer;
-                _nearbyBuffer.Clear();
-                Mission.GetNearbyEnemyAgents(pos, searchRadius, agent.Team, _nearbyBuffer);
-
-                Agent closestEnemy = null;
-                float bestDistSq = searchRadius * searchRadius;
-                for (int j = 0; j < _nearbyBuffer.Count; j++)
-                {
-                    Agent enemy = _nearbyBuffer[j];
-                    if (enemy != null && enemy.IsActive() && enemy.IsHuman && !enemy.HasMount)
+                    if (!form.OrderPositionIsValid)
                     {
-                        CommonAIComponent eAi = enemy.CommonAIComponent;
-                        if (eAi == null || (!eAi.IsRetreating && !eAi.IsPanicked))
-                        {
-                            float dSq = pos.DistanceSquared(enemy.Position.AsVec2);
-                            if (dSq < bestDistSq)
-                            {
-                                bestDistSq = dSq;
-                                closestEnemy = enemy;
-                            }
-                        }
+                        continue;
+                    }
+
+                    WorldPosition slotPos = form.GetOrderPositionOfUnit(agent);
+                    if (!IsValidNavPos(slotPos))
+                    {
+                        continue;
+                    }
+
+                    Vec2 enemyDirection = form.QuerySystem.WeightedAverageEnemyPosition - agent.Position.AsVec2;
+                    if (enemyDirection.LengthSquared < 0.001f)
+                    {
+                        enemyDirection = new Vec2(agent.LookDirection.x, agent.LookDirection.y);
+                    }
+                    enemyDirection.Normalize();
+                    float faceAngle = enemyDirection.RotationInRadians;
+
+                    if (IsFormationCharging(form) || IsFormationFallingBack(form))
+                    {
+                        ReleaseScriptedIfNeeded(agent);
+                    }
+                    else
+                    {
+                        agent.LookDirectionAsAngle = faceAngle;
+                        agent.SetAutomaticTargetSelection(true);
+                        ReleaseScriptedIfNeeded(agent);
                     }
                 }
+            }
+        }
 
-                if (closestEnemy == null)
+        private float GetAgentMeleeReach(Agent agent)
+        {
+            if (agent == null)
+            {
+                return 1.2f;
+            }
+
+            MissionWeapon activeWeapon = agent.WieldedWeapon;
+            if (!activeWeapon.IsEmpty &&
+                activeWeapon.Item != null &&
+                activeWeapon.Item.PrimaryWeapon != null &&
+                activeWeapon.Item.PrimaryWeapon.IsMeleeWeapon &&
+                activeWeapon.Item.PrimaryWeapon.WeaponLength > 0)
+            {
+                return activeWeapon.Item.PrimaryWeapon.WeaponLength / 100f;
+            }
+
+            MissionEquipment equipment = agent.Equipment;
+            if (equipment == null)
+            {
+                return 1.2f;
+            }
+
+            float bestLength = 0f;
+            EquipmentIndex[] slots = new[]
+            {
+                EquipmentIndex.Weapon0,
+                EquipmentIndex.Weapon1,
+                EquipmentIndex.Weapon2,
+                EquipmentIndex.Weapon3
+            };
+
+            for (int i = 0; i < slots.Length; i++)
+            {
+                MissionWeapon weapon = equipment[slots[i]];
+                if (weapon.IsEmpty ||
+                    weapon.Item == null ||
+                    weapon.Item.PrimaryWeapon == null ||
+                    !weapon.Item.PrimaryWeapon.IsMeleeWeapon)
                 {
-                    // Ada ruang kosong di depan (musuh mundur/terkikis) -> lepas agar bisa maju!
-                    ReleaseScriptedIfNeeded(agent);
                     continue;
                 }
 
-                float dist = (float)Math.Sqrt(bestDistSq);
-                Vec2 toEnemy = closestEnemy.Position.AsVec2 - pos;
-                if (toEnemy.LengthSquared < 0.001f)
-                {
-                    toEnemy = new Vec2(agent.LookDirection.x, agent.LookDirection.y);
-                }
-                toEnemy.Normalize();
-                float faceAngle = toEnemy.RotationInRadians;
+                bestLength = Math.Max(bestLength, weapon.Item.PrimaryWeapon.WeaponLength);
+            }
 
-                WorldPosition targetPos;
-                if (dist < stepBackThreshold)
+            if (bestLength <= 0f)
+            {
+                return 1.2f;
+            }
+
+            return bestLength / 100f;
+        }
+
+        private float GetAverageFormationReach(Formation formation)
+        {
+            if (formation == null)
+            {
+                return 1.2f;
+            }
+
+            var units = formation.UnitsWithoutLooseDetachedOnes;
+            if (units == null)
+            {
+                return 1.2f;
+            }
+
+            float total = 0f;
+            int count = 0;
+            for (int i = 0; i < units.Count; i++)
+            {
+                Agent agent = units[i] as Agent;
+                if (agent == null || !agent.IsActive())
                 {
-                    // Terlalu dekat: mundur pelan sambil menghadap musuh
-                    Vec2 stepBack2D = pos - toEnemy * 0.55f;
-                    targetPos = new WorldPosition(Mission.Scene, new Vec3(stepBack2D.x, stepBack2D.y, agent.Position.z));
+                    continue;
                 }
-                else
+                total += GetAgentMeleeReach(agent);
+                count++;
+            }
+            return count > 0 ? total / count : 1.2f;
+        }
+
+        private float GetAverageOpposingInfantryReach(Formation formation)
+        {
+            if (formation == null || formation.Team == null)
+            {
+                return 1.2f;
+            }
+
+            float total = 0f;
+            int count = 0;
+            var teams = Mission.Teams;
+            if (teams == null)
+            {
+                return 1.2f;
+            }
+
+            for (int t = 0; t < teams.Count; t++)
+            {
+                Team team = teams[t];
+                if (team == null || !team.IsValid || team.Side == formation.Team.Side)
                 {
-                    // Sweet spot: tahan posisi di tempat agar ENGAGE tidak menabrakkan barisan
-                    targetPos = agent.GetWorldPosition();
+                    continue;
                 }
 
-                if (IsValidNavPos(targetPos))
+                var formations = team.FormationsIncludingEmpty;
+                if (formations == null)
                 {
-                    agent.SetScriptedPositionAndDirection(ref targetPos, faceAngle, false, Agent.AIScriptedFrameFlags.DoNotRun);
-                    _scriptedAgents.Add(agent.Index);
+                    continue;
+                }
+
+                for (int f = 0; f < formations.Count; f++)
+                {
+                    Formation enemyFormation = formations[f];
+                    if (enemyFormation == null ||
+                        enemyFormation.CountOfUnits <= 0 ||
+                        enemyFormation.QuerySystem == null ||
+                        !enemyFormation.QuerySystem.IsInfantryFormation)
+                    {
+                        continue;
+                    }
+
+                    float reach = GetAverageFormationReach(enemyFormation);
+                    total += reach * enemyFormation.CountOfUnits;
+                    count += enemyFormation.CountOfUnits;
                 }
             }
+
+            return count > 0 ? total / count : 1.2f;
+        }
+
+        private float GetScaledSpearGap(float baseGap, float ownReach, float enemyReach)
+        {
+            float reachAverage = (ownReach + enemyReach) * 0.5f;
+            float reachScale = Math.Max(0.75f, Math.Min(1.50f, reachAverage / 1.65f));
+            float unitGap = baseGap * reachScale;
+            float longerWeaponBonus = Math.Max(0f, ownReach - enemyReach) * 0.35f;
+            float enemyWeaponBonus = Math.Max(0f, enemyReach - ownReach) * 0.25f;
+            return Math.Max(1.0f, Math.Min(5.5f, unitGap + enemyWeaponBonus - longerWeaponBonus));
         }
 
         private bool TryKeepFacingEnemyWhileFallingBack(Agent agent, Formation form)
@@ -515,10 +740,11 @@ namespace SolidWallCohesion
 
             Vec2 pos = agent.Position.AsVec2;
             Vec2 toEnemy = form.QuerySystem.WeightedAverageEnemyPosition - pos;
-            if (toEnemy.LengthSquared < 4.0f)
+            if (toEnemy.LengthSquared < 0.001f)
             {
-                return false;
+                toEnemy = new Vec2(agent.LookDirection.x, agent.LookDirection.y);
             }
+            toEnemy.Normalize();
 
             WorldPosition slotPos = form.GetOrderPositionOfUnit(agent);
             if (!IsValidNavPos(slotPos))
@@ -532,17 +758,11 @@ namespace SolidWallCohesion
                 return false;
             }
 
-            // Jika sedang perintah FallBack, wajib jalan mundur menghadap musuh
-            if (isFallBack)
-            {
-                toEnemy.Normalize();
-                float faceEnemyAngle = toEnemy.RotationInRadians;
-                agent.SetScriptedPositionAndDirection(ref slotPos, faceEnemyAngle, false, Agent.AIScriptedFrameFlags.DoNotRun);
-                _scriptedAgents.Add(agent.Index);
-                return true;
-            }
-
-            return false;
+            float faceEnemyAngle = toEnemy.RotationInRadians;
+            agent.LookDirectionAsAngle = faceEnemyAngle;
+            form.SetFacingOrder(FacingOrder.FacingOrderLookAtEnemy);
+            ReleaseScriptedIfNeeded(agent);
+            return true;
         }
 
         private void ComputeFormationMainClusters()
@@ -788,9 +1008,9 @@ namespace SolidWallCohesion
                             }
                             else
                             {
-                                // Tidak ada regimen lain untuk dituju -> baru full rout
-                                ai.Morale = Math.Max(0f, ai.Morale - OverwhelmMoraleShock);
-                                if (ai.Morale <= 0f)
+                                // Tidak ada regiment lain: Wavering dulu; baru full rout di bawah floor.
+                                ai.Morale = Math.Max(WaveringMoraleFloor, ai.Morale - OverwhelmMoraleShock * 0.25f);
+                                if (ai.Morale <= WaveringMoraleFloor)
                                 {
                                     ReleaseScriptedIfNeeded(agent);
                                     if (ai.CanPanic())
@@ -895,13 +1115,6 @@ namespace SolidWallCohesion
                     continue;
                 }
 
-                int opposingCount;
-                float opposingInfantryWidth = GetLargestOpposingInfantryWidth(team.Side, out opposingCount);
-                if (opposingInfantryWidth <= 0f)
-                {
-                    continue;
-                }
-
                 var formations = team.FormationsIncludingEmpty;
                 if (formations == null)
                 {
@@ -933,6 +1146,10 @@ namespace SolidWallCohesion
 
                             if (shouldShieldWall)
                             {
+                                if (KeepTwoHandedInfantryInRearRanks && HasTwoHandedInfantryWithoutShield(form))
+                                {
+                                    continue;
+                                }
                                 if (arr == ArrangementOrder.ArrangementOrderEnum.Line ||
                                     arr == ArrangementOrder.ArrangementOrderEnum.Loose)
                                 {
@@ -953,29 +1170,39 @@ namespace SolidWallCohesion
                         continue;
                     }
 
-                    // Jika pasukan kita jauh lebih banyak (>110% lawan), jangan dikecilkan lebarnya (pertahankan keunggulan lebar/flanking!)
-                    if (form.CountOfUnits > opposingCount * 1.10f && form.Width >= opposingInfantryWidth)
+                    float opposingWidth;
+                    int opposingCount;
+                    if (!TryGetNearestOpposingInfantry(form, out opposingWidth, out opposingCount))
                     {
                         continue;
                     }
 
-                    // Jika jauh lebih sedikit (<55% lawan), jangan dipaksa melebar jadi 1 baris tipis
-                    if (form.CountOfUnits < opposingCount * 0.55f)
+                    float ownCount = form.CountOfUnits;
+                    float ratio = opposingCount > 0 ? ownCount / opposingCount : 1f;
+
+                    float minimumSafeWidth = form.MinimumWidth;
+                    float maximumSafeWidth = Math.Max(minimumSafeWidth, form.MaximumWidth * WidthMatchDepthFactor);
+
+                    float targetW;
+                    if (ratio >= 1.15f)
                     {
-                        continue;
+                        float flankBonus = Math.Min(0.15f, (ratio - 1f) * 0.10f);
+                        targetW = opposingWidth * (1f + flankBonus);
+                        targetW = Math.Min(maximumSafeWidth, targetW);
+                    }
+                    else if (ratio >= 0.55f)
+                    {
+                        targetW = opposingWidth;
+                        targetW = Math.Min(maximumSafeWidth, targetW);
+                    }
+                    else
+                    {
+                        targetW = opposingWidth * 0.85f;
+                        targetW = Math.Max(minimumSafeWidth, targetW);
+                        targetW = Math.Min(maximumSafeWidth, targetW);
                     }
 
-                    float minW = form.MinimumWidth;
-                    float maxSafeW = Math.Max(minW, form.MaximumWidth * WidthMatchDepthFactor);
-                    float targetW = opposingInfantryWidth;
-                    if (targetW < minW)
-                    {
-                        targetW = minW;
-                    }
-                    else if (targetW > maxSafeW)
-                    {
-                        targetW = maxSafeW;
-                    }
+                    targetW = Math.Max(minimumSafeWidth, targetW);
 
                     float nowW = Mission.CurrentTime;
                     float lastWChange;
@@ -989,9 +1216,389 @@ namespace SolidWallCohesion
             }
         }
 
+        private bool TryGetNearestOpposingInfantry(
+            Formation ownFormation,
+            out float opposingWidth,
+            out int opposingCount)
+        {
+            opposingWidth = 0f;
+            opposingCount = 0;
+            if (ownFormation == null ||
+                ownFormation.Team == null ||
+                ownFormation.QuerySystem == null)
+            {
+                return false;
+            }
+
+            Vec2 ownPosition = ownFormation.QuerySystem.AverageAllyPosition;
+            float nearestDistanceSquared = float.MaxValue;
+            var teams = Mission.Teams;
+            if (teams == null)
+            {
+                return false;
+            }
+
+            for (int t = 0; t < teams.Count; t++)
+            {
+                Team team = teams[t];
+                if (team == null || !team.IsValid || team.Side == ownFormation.Team.Side)
+                {
+                    continue;
+                }
+
+                var formations = team.FormationsIncludingEmpty;
+                if (formations == null)
+                {
+                    continue;
+                }
+
+                for (int f = 0; f < formations.Count; f++)
+                {
+                    Formation enemyFormation = formations[f];
+                    if (enemyFormation == null ||
+                        enemyFormation.CountOfUnits <= 0 ||
+                        enemyFormation.QuerySystem == null ||
+                        !enemyFormation.QuerySystem.IsInfantryFormation ||
+                        enemyFormation.Width <= 0f)
+                    {
+                        continue;
+                    }
+
+                    float distanceSquared =
+                        ownPosition.DistanceSquared(enemyFormation.QuerySystem.AverageAllyPosition);
+                    if (distanceSquared < nearestDistanceSquared)
+                    {
+                        nearestDistanceSquared = distanceSquared;
+                        opposingWidth = enemyFormation.Width;
+                        opposingCount = enemyFormation.CountOfUnits;
+                    }
+                }
+            }
+
+            return opposingWidth > 0f;
+        }
+
+        private void UpdatePreferredMeleeWeaponSelection()
+        {
+            var agents = Mission.Agents;
+            if (agents == null)
+            {
+                return;
+            }
+
+            for (int i = 0; i < agents.Count; i++)
+            {
+                Agent agent = agents[i];
+                if (!IsEligibleInfantry(agent))
+                {
+                    continue;
+                }
+
+                if (IsFormationThrowablePhase(agent.Formation))
+                {
+                    continue;
+                }
+
+                MissionEquipment equipment = agent.Equipment;
+                if (equipment == null)
+                {
+                    continue;
+                }
+
+                EquipmentIndex bestSlot = EquipmentIndex.None;
+                int bestLength = -1;
+                EquipmentIndex[] slots = new[]
+                {
+                    EquipmentIndex.Weapon0,
+                    EquipmentIndex.Weapon1,
+                    EquipmentIndex.Weapon2,
+                    EquipmentIndex.Weapon3
+                };
+
+                for (int s = 0; s < slots.Length; s++)
+                {
+                    EquipmentIndex slot = slots[s];
+                    MissionWeapon weapon = equipment[slot];
+                    if (weapon.IsEmpty || weapon.Item == null || weapon.Item.PrimaryWeapon == null)
+                    {
+                        continue;
+                    }
+
+                    WeaponComponentData primary = weapon.Item.PrimaryWeapon;
+                    if (!primary.IsMeleeWeapon)
+                    {
+                        continue;
+                    }
+
+                    int length = primary.WeaponLength;
+                    if (length > bestLength)
+                    {
+                        bestLength = length;
+                        bestSlot = slot;
+                    }
+                }
+
+                if (bestSlot != EquipmentIndex.None &&
+                    agent.GetPrimaryWieldedItemIndex() != bestSlot)
+                {
+                    agent.TryToWieldWeaponInSlot(
+                        bestSlot,
+                        Agent.WeaponWieldActionType.Instant,
+                        false);
+                }
+            }
+        }
+
+        private bool IsFormationThrowablePhase(Formation formation)
+        {
+            if (formation == null)
+            {
+                return false;
+            }
+
+            var units = formation.UnitsWithoutLooseDetachedOnes;
+            if (units == null)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < units.Count; i++)
+            {
+                Agent agent = units[i] as Agent;
+                if (agent == null || !agent.IsActive())
+                {
+                    continue;
+                }
+
+                MissionEquipment equipment = agent.Equipment;
+                if (equipment == null)
+                {
+                    continue;
+                }
+
+                EquipmentIndex[] slots = new[]
+                {
+                    EquipmentIndex.Weapon0,
+                    EquipmentIndex.Weapon1,
+                    EquipmentIndex.Weapon2,
+                    EquipmentIndex.Weapon3
+                };
+
+                for (int s = 0; s < slots.Length; s++)
+                {
+                    MissionWeapon weapon = equipment[slots[s]];
+                    if (weapon.IsEmpty ||
+                        weapon.Item == null ||
+                        weapon.Item.PrimaryWeapon == null ||
+                        !weapon.Item.PrimaryWeapon.IsConsumable)
+                    {
+                        continue;
+                    }
+
+                    if (weapon.Amount > 0)
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        private void RearrangeShieldWallTwoHandedToRear()
+        {
+            if (!KeepTwoHandedInfantryInRearRanks)
+            {
+                return;
+            }
+
+            var teams = Mission.Teams;
+            if (teams == null)
+            {
+                return;
+            }
+
+            for (int t = 0; t < teams.Count; t++)
+            {
+                Team team = teams[t];
+                if (team == null || !team.IsValid)
+                {
+                    continue;
+                }
+
+                var formations = team.FormationsIncludingEmpty;
+                if (formations == null)
+                {
+                    continue;
+                }
+
+                for (int f = 0; f < formations.Count; f++)
+                {
+                    Formation formation = formations[f];
+                    if (formation == null ||
+                        formation.ArrangementOrder == null ||
+                        formation.ArrangementOrder.OrderEnum != ArrangementOrder.ArrangementOrderEnum.ShieldWall)
+                    {
+                        continue;
+                    }
+
+                    var units = formation.UnitsWithoutLooseDetachedOnes;
+                    if (units == null)
+                    {
+                        continue;
+                    }
+
+                    int rearRank = 0;
+                    for (int i = 0; i < units.Count; i++)
+                    {
+                        IFormationUnit unit = units[i];
+                        if (unit != null)
+                        {
+                            rearRank = Math.Max(rearRank, unit.FormationRankIndex);
+                        }
+                    }
+
+                    for (int i = 0; i < units.Count; i++)
+                    {
+                        IFormationUnit unit = units[i];
+                        Agent agent = unit as Agent;
+                        if (agent == null ||
+                            !agent.IsActive() ||
+                            agent.HasShieldCached ||
+                            agent.WieldedWeapon.IsEmpty ||
+                            agent.WieldedWeapon.CurrentUsageItem == null ||
+                            !agent.WieldedWeapon.CurrentUsageItem.IsTwoHanded)
+                        {
+                            continue;
+                        }
+
+                        unit.FormationRankIndex = rearRank;
+                    }
+                }
+            }
+        }
+
+        private bool HasTwoHandedInfantryWithoutShield(Formation formation)
+        {
+            if (formation == null)
+            {
+                return false;
+            }
+
+            var agents = formation.UnitsWithoutLooseDetachedOnes;
+            if (agents == null)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < agents.Count; i++)
+            {
+                Agent agent = agents[i] as Agent;
+                if (agent == null || !agent.IsActive() || agent.HasShieldCached)
+                {
+                    continue;
+                }
+
+                MissionWeapon wielded = agent.WieldedWeapon;
+                if (!wielded.IsEmpty && wielded.CurrentUsageItem != null && wielded.CurrentUsageItem.IsTwoHanded)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private int CountInfantryInSide(BattleSideEnum side)
+        {
+            int count = 0;
+            var teams = Mission.Teams;
+            if (teams == null)
+            {
+                return 0;
+            }
+
+            for (int t = 0; t < teams.Count; t++)
+            {
+                Team team = teams[t];
+                if (team == null || !team.IsValid || team.Side != side)
+                {
+                    continue;
+                }
+
+                var formations = team.FormationsIncludingEmpty;
+                if (formations == null)
+                {
+                    continue;
+                }
+
+                for (int f = 0; f < formations.Count; f++)
+                {
+                    Formation formation = formations[f];
+                    if (formation != null &&
+                        formation.CountOfUnits > 0 &&
+                        formation.QuerySystem != null &&
+                        formation.QuerySystem.IsInfantryFormation)
+                    {
+                        count += formation.CountOfUnits;
+                    }
+                }
+            }
+            return count;
+        }
+
+        private int CountInfantryInOpposingSides(BattleSideEnum side)
+        {
+            int count = 0;
+            var teams = Mission.Teams;
+            if (teams == null)
+            {
+                return 0;
+            }
+
+            for (int t = 0; t < teams.Count; t++)
+            {
+                Team team = teams[t];
+                if (team == null || !team.IsValid || team.Side == side)
+                {
+                    continue;
+                }
+
+                var formations = team.FormationsIncludingEmpty;
+                if (formations == null)
+                {
+                    continue;
+                }
+
+                for (int f = 0; f < formations.Count; f++)
+                {
+                    Formation formation = formations[f];
+                    if (formation != null &&
+                        formation.CountOfUnits > 0 &&
+                        formation.QuerySystem != null &&
+                        formation.QuerySystem.IsInfantryFormation)
+                    {
+                        count += formation.CountOfUnits;
+                    }
+                }
+            }
+            return count;
+        }
+
         private bool ShouldHoldShieldWallNow(Formation form, float extraBuffer)
         {
             if (form == null || form.Team == null || form.QuerySystem == null)
+            {
+                return false;
+            }
+
+            int ownCount = CountInfantryInSide(form.Team.Side);
+            int enemyCount = CountInfantryInOpposingSides(form.Team.Side);
+            if (ownCount <= 0 || enemyCount <= 0)
+            {
+                return false;
+            }
+
+            if (ownCount >= enemyCount * 1.15f)
             {
                 return false;
             }
