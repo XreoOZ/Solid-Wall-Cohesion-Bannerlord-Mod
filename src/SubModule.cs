@@ -653,13 +653,39 @@ namespace SolidWallCohesion
             float innerReach = Math.Max(1.85f, reachM + 0.65f);
             float outerCutoff = innerReach + 0.85f;
 
-            // 1. Lower GoToPos near own slot (0m..1.5m -> 0.5..4.5) so attacks are NEVER canceled by 30cm slot micro-adjusts,
-            //    while ramping sharply to 12.0 beyond 3.5m so marching and anti-drift cohesion stay rock-solid!
-            hac.OverrideBehaviorParams(HumanAIComponent.AISimpleBehaviorKind.GoToPos, 0.5f, 1.5f, 4.5f, 3.5f, 12.0f);
+            // Organic Waving Frontline (v3.5.5):
+            // While marching from afar -> strict straight Shield Wall!
+            // Once this formation is actively clashing in melee -> relax rigid straight-ruler GoToPos slack (up to 5.5m)
+            // and let wing/pocket soldiers organically step 2-6m forward to conform to the enemy's contour (wavy frontline, ZERO X-crossing!),
+            // while still locking GoToPos sharply beyond 8.5m so the wall never breaks apart to chase bait!
+            ModSettings cfg = ModSettings.Instance;
+            bool organicWaveEnabled = cfg == null || cfg.EnableOrganicWaveFrontline;
+            bool inActiveClash = false;
+            if (organicWaveEnabled && Mission.Current != null)
+            {
+                float lastHit = SolidWallCohesionBehavior.GetLastFormationMeleeContactTime(form);
+                if (lastHit > 0f && (Mission.Current.CurrentTime - lastHit) <= 4.5f)
+                {
+                    inActiveClash = true;
+                }
+            }
 
-            // 2. Full Charge-level Melee priority (10.0 -> 8.0) inside weapon reach so Rank 1, Rank 2 spears, and Rank 3 pikes
-            //    all strike aggressively, dropping to 0.05 beyond outerCutoff so nobody breaks ranks to chase!
-            hac.OverrideBehaviorParams(HumanAIComponent.AISimpleBehaviorKind.Melee, 10.0f, innerReach, 8.0f, outerCutoff, 0.05f);
+            if (inActiveClash)
+            {
+                // Flexible organic wave contour:
+                //  - Soldiers already at contact stop trying to shove through the enemy to a rigid straight slot behind them!
+                //  - Adjacent wing/pocket soldiers step forward naturally (up to ~6m) to curve around uneven lines & 150v300 flanks!
+                float waveInner = Math.Max(innerReach, 3.2f);
+                float waveOuter = Math.Max(outerCutoff, 6.8f);
+                hac.OverrideBehaviorParams(HumanAIComponent.AISimpleBehaviorKind.GoToPos, 0.25f, 3.2f, 2.4f, 6.2f, 12.0f);
+                hac.OverrideBehaviorParams(HumanAIComponent.AISimpleBehaviorKind.Melee, 10.0f, waveInner, 7.2f, waveOuter, 0.05f);
+            }
+            else
+            {
+                // Crisp straight disciplined wall while marching / approaching / holding before clash
+                hac.OverrideBehaviorParams(HumanAIComponent.AISimpleBehaviorKind.GoToPos, 0.5f, 1.5f, 4.5f, 3.5f, 12.0f);
+                hac.OverrideBehaviorParams(HumanAIComponent.AISimpleBehaviorKind.Melee, 10.0f, innerReach, 8.0f, outerCutoff, 0.05f);
+            }
 
             // 3. Push the updated curves to native C++ agent immediately!
             hac.SyncBehaviorParamsIfNecessary();
@@ -790,7 +816,7 @@ namespace SolidWallCohesion
                 // CASE A: Reckless Charger attacking a Disciplined Wall
                 if (atkIsCharger && vicIsWall)
                 {
-                    float braceScale = SolidWallCohesionBehavior.GetFormationWallBraceStrength(victim.Formation);
+                    float braceScale = SolidWallCohesionBehavior.GetFormationWallBraceStrength(victim.Formation) * GetTroopDisciplineFactor(victim);
                     if (braceScale <= 0.05f)
                     {
                         return;
@@ -847,7 +873,7 @@ namespace SolidWallCohesion
                 // CASE B: Disciplined Wall striking a Reckless Charger rushing onto their blades/spears
                 if (atkIsWall && vicIsCharger && !collisionData.AttackBlockedWithShield && b.InflictedDamage > 0)
                 {
-                    float braceScale = SolidWallCohesionBehavior.GetFormationWallBraceStrength(attacker.Formation);
+                    float braceScale = SolidWallCohesionBehavior.GetFormationWallBraceStrength(attacker.Formation) * GetTroopDisciplineFactor(attacker);
                     if (braceScale <= 0.05f)
                     {
                         return;
@@ -914,6 +940,22 @@ namespace SolidWallCohesion
             catch
             {
             }
+        }
+
+        private static float GetTroopDisciplineFactor(Agent wallAgent)
+        {
+            if (wallAgent == null || wallAgent.Character == null)
+            {
+                return 1.0f;
+            }
+
+            int level = wallAgent.Character.Level;
+            if (level <= 6) return 0.72f;   // Tier 1 peasant levy
+            if (level <= 11) return 0.85f;  // Tier 2 militia / footman
+            if (level <= 16) return 0.95f;  // Tier 3 regular soldier
+            if (level <= 21) return 1.05f;  // Tier 4 veteran
+            if (level <= 26) return 1.15f;  // Tier 5 elite
+            return 1.25f;                   // Tier 6 top elite / noble
         }
 
         private static bool IsFrontalAttackAgainstWall(Agent opponent, Agent wallAgent)

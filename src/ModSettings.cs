@@ -48,6 +48,7 @@ namespace SolidWallCohesion
         private int _wallKnockbackChance = 32;
         private float _chargeExhaustionMoraleShock = 0.6f;
         private bool _enableAntiWrapWidthBrace = true;
+        private bool _enableOrganicWaveFrontline = true;
 
         private float _closeCohesionRadius = 3.0f;
         private float _supportRadius = 10.0f;
@@ -336,6 +337,14 @@ namespace SolidWallCohesion
         {
             get { return _enableAntiWrapWidthBrace; }
             set { if (_enableAntiWrapWidthBrace != value) { _enableAntiWrapWidthBrace = value; OnPropertyChanged(); } }
+        }
+
+        [SettingPropertyBool("Organic Waving Frontline in Clash", HintText = "Once walls engage in melee, lets the frontline organically bend, wave, and curve around pockets/flanks (within a tight leash) instead of forcing a rigid straight ruler that crosses into an X.", Order = 6, RequireRestart = false)]
+        [SettingPropertyGroup("5. Anti-Charge Wall Realism", GroupOrder = 4)]
+        public bool EnableOrganicWaveFrontline
+        {
+            get { return _enableOrganicWaveFrontline; }
+            set { if (_enableOrganicWaveFrontline != value) { _enableOrganicWaveFrontline = value; OnPropertyChanged(); } }
         }
     }
 }

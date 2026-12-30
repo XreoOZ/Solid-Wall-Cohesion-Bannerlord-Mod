@@ -36,6 +36,7 @@ namespace SolidWallCohesion
         private static bool AggressiveShieldWallCombat { get { return Cfg == null || Cfg.AggressiveShieldWallCombat; } }
         private static bool EnableBattleWarcries { get { return Cfg == null || Cfg.EnableBattleWarcries; } }
         private static bool EnableAntiChargeWall { get { return Cfg == null || Cfg.EnableAntiChargeWall; } }
+        private static bool EnableOrganicWaveFrontline { get { return Cfg == null || Cfg.EnableOrganicWaveFrontline; } }
         private static float ChargeExhaustionMoraleShock { get { return Cfg != null ? Cfg.ChargeExhaustionMoraleShock : 0.6f; } }
 
         internal const byte WallStatusNeutral = 0;
@@ -680,13 +681,22 @@ namespace SolidWallCohesion
                     if (holdWp.IsValid && holdWp.GetNavMesh() != UIntPtr.Zero)
                     {
                         form.SetMovementOrder(MovementOrder.MovementOrderMove(holdWp));
-                        form.SetFacingOrder(FacingOrder.FacingOrderLookAtDirection(wallFacing));
+                        // During active melee clash with Organic Wave ON, avoid violently rotating the rigid rectangle
+                        bool inClash = EnableOrganicWaveFrontline && (now - GetLastFormationMeleeContactTime(form)) <= 4.0f;
+                        if (!inClash)
+                        {
+                            form.SetFacingOrder(FacingOrder.FacingOrderLookAtDirection(wallFacing));
+                        }
                         _playerEngageLastPos[form] = holdWp;
                     }
                 }
                 else
                 {
-                    form.SetFacingOrder(FacingOrder.FacingOrderLookAtDirection(wallFacing));
+                    bool inClash = EnableOrganicWaveFrontline && (now - GetLastFormationMeleeContactTime(form)) <= 4.0f;
+                    if (!inClash)
+                    {
+                        form.SetFacingOrder(FacingOrder.FacingOrderLookAtDirection(wallFacing));
+                    }
                 }
                 return;
             }
@@ -1306,7 +1316,10 @@ namespace SolidWallCohesion
                 if (currentTarget != null && currentTarget.IsActive())
                 {
                     float targetDistSq = agent.Position.AsVec2.DistanceSquared(currentTarget.Position.AsVec2);
-                    if (farFromRegiment || targetDistSq > 20.25f) // > 4.5m -> drop far bait chase; stay in wall!
+                    bool inClashWave = EnableOrganicWaveFrontline &&
+                                       (Mission.CurrentTime - GetLastFormationMeleeContactTime(formation)) <= 4.5f;
+                    float maxLeashSq = inClashWave ? 56.25f : 20.25f; // 7.5m wave contour in active clash; strict 4.5m anti-bait before clash!
+                    if (farFromRegiment || targetDistSq > maxLeashSq)
                     {
                         agent.InvalidateTargetAgent();
                     }
@@ -1398,17 +1411,16 @@ namespace SolidWallCohesion
                         continue;
                     }
 
-                    // 1. Thin-wall size scaling: 10..19 men ramps up smoothly; 20+ men = full depth
-                    float sizeScale = myCount >= 20 ? 1.0f : Math.Max(0.15f, (myCount - 8.0f) / 12.0f);
+                    // 1. Thin-wall size scaling: 10..19 men scales gently; 20+ men = full depth
+                    float sizeScale = myCount >= 20 ? 1.0f : Math.Max(0.25f, (myCount - 6.0f) / 14.0f);
 
-                    // 2. Mass/Numbers Pressure Scaling:
-                    //    Compare friendly infantry within 35m vs opposing infantry within 45m.
-                    //    - Equal fight (<= 1.25x enemy): 100% Wall Brace!
-                    //    - Outnumbered (1.25x .. 1.90x): wall brace gradually buckles under weight of numbers.
-                    //    - Overwhelmed (>= 1.90x, e.g. 150 vs 300): 0% Wall Brace (sheer mass breaks the wall cleanly!).
+                    // 2. Power-Weighted Scaling (Count x Troop Quality / Level via FormationMeleeFightingPower):
+                    //    - 150 Tier 5-6 Elites vs 300 Tier 1-2 Peasants -> Elites have equal/higher Power -> FULL 100% Wall Brace!
+                    //    - 150 Equal Troops vs 300 Equal Troops (2:1 Power) -> Wall Brace softens to ~55% (still helps & makes them bleed, never auto-zeros!)
+                    //    - 150 Peasants vs 300 Elites (3:1+ Power) -> Wall buckles down to 25% under superior skill & mass!
                     Vec2 myPos = form.CachedAveragePosition;
-                    int friendlyInf = 0;
-                    int enemyInf = 0;
+                    float friendlyPower = 0f;
+                    float enemyPower = 0f;
 
                     for (int ot = 0; ot < teams.Count; ot++)
                     {
@@ -1430,27 +1442,36 @@ namespace SolidWallCohesion
                             }
                             if (myPos.DistanceSquared(oform.CachedAveragePosition) <= maxDistSq)
                             {
-                                if (isAlly) friendlyInf += oform.CountOfUnits;
-                                else enemyInf += oform.CountOfUnits;
+                                float fp = oform.QuerySystem.FormationMeleeFightingPower;
+                                if (fp <= 0.1f) fp = oform.QuerySystem.FormationPower;
+                                if (fp <= 0.1f) fp = oform.CountOfUnits;
+
+                                if (isAlly) friendlyPower += fp;
+                                else enemyPower += fp;
                             }
                         }
                     }
 
-                    if (friendlyInf < myCount) friendlyInf = myCount;
-                    float pressureRatio = enemyInf / (float)Math.Max(1, friendlyInf);
+                    float ownPower = form.QuerySystem.FormationMeleeFightingPower;
+                    if (ownPower <= 0.1f) ownPower = form.QuerySystem.FormationPower;
+                    if (ownPower <= 0.1f) ownPower = myCount;
+                    if (friendlyPower < ownPower) friendlyPower = ownPower;
+
+                    float powerRatio = enemyPower / Math.Max(1.0f, friendlyPower);
 
                     float pressureScale;
-                    if (pressureRatio <= 1.25f)
+                    if (powerRatio <= 1.25f)
                     {
                         pressureScale = 1.0f;
                     }
-                    else if (pressureRatio >= 1.90f)
+                    else if (powerRatio >= 2.75f)
                     {
-                        pressureScale = 0.0f;
+                        pressureScale = 0.25f;
                     }
                     else
                     {
-                        pressureScale = 1.0f - ((pressureRatio - 1.25f) / 0.65f);
+                        // Smooth linear taper from 1.00 (at 1.25x power) down to 0.25 (at 2.75x power)
+                        pressureScale = 1.0f - 0.75f * ((powerRatio - 1.25f) / 1.50f);
                     }
 
                     FormationWallBraceStrength[form] = sizeScale * pressureScale;

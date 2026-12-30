@@ -72,6 +72,7 @@ namespace SolidWallCohesion
         private static float ShieldWallInfantryTriggerDist { get { return Cfg != null ? Cfg.ShieldWallInfantryTriggerDist : 50.0f; } }
         private static float ShieldWallRangedTriggerDist { get { return Cfg != null ? Cfg.ShieldWallRangedTriggerDist : 140.0f; } }
         private static bool EnableAntiWrapWidthBrace { get { return Cfg == null || Cfg.EnableAntiWrapWidthBrace; } }
+        private static bool EnableOrganicWaveFrontline { get { return Cfg == null || Cfg.EnableOrganicWaveFrontline; } }
 
         public override TextObject GetBehaviorString()
         {
@@ -522,7 +523,18 @@ namespace SolidWallCohesion
                     }
                 }
                 CurrentOrder = MovementOrder.MovementOrderMove(_lastCommittedMovePos);
-                CurrentFacingOrder = FacingOrder.FacingOrderLookAtDirection(wallFacing);
+                // When blades are locked in active clash with Organic Wave ON, freeze rigid rectangle rotation
+                // so wings naturally curve/wave around contact instead of twisting the whole line into an X!
+                bool inActiveClash = EnableOrganicWaveFrontline &&
+                                     (now - SolidWallCohesionBehavior.GetLastFormationMeleeContactTime(Formation)) <= 4.0f;
+                if (inActiveClash && _lastCommittedFacing.IsValid)
+                {
+                    CurrentFacingOrder = FacingOrder.FacingOrderLookAtDirection(_lastCommittedFacing);
+                }
+                else
+                {
+                    CurrentFacingOrder = FacingOrder.FacingOrderLookAtDirection(wallFacing);
+                }
                 return;
             }
 
