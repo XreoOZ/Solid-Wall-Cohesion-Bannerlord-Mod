@@ -18,6 +18,7 @@ namespace SolidWallCohesion
         private const float WidthSyncInterval = 2.00f;
 
         private const float OverwhelmMoraleShock = 18.0f;
+        private const float MaxProjectileHoldSeconds = 12.0f;
 
         private static ModSettings Cfg
         {
@@ -73,6 +74,8 @@ namespace SolidWallCohesion
         private readonly HashSet<int> _targetDisabledAgents = new HashSet<int>();
         private readonly Dictionary<Formation, Agent> _formationAnchors = new Dictionary<Formation, Agent>();
         private readonly Dictionary<Formation, WorldPosition> _projectileHoldPositions = new Dictionary<Formation, WorldPosition>();
+        private readonly Dictionary<Formation, float> _projectileHoldStartTime = new Dictionary<Formation, float>();
+        private readonly HashSet<Formation> _projectileHoldCompleted = new HashSet<Formation>();
         private readonly Dictionary<Formation, float> _lastWidthChangeTime = new Dictionary<Formation, float>();
         private readonly Dictionary<int, float> _lastWeaponSwitchTime = new Dictionary<int, float>();
 
@@ -113,6 +116,8 @@ namespace SolidWallCohesion
             _targetDisabledAgents.Clear();
             _formationAnchors.Clear();
             _projectileHoldPositions.Clear();
+            _projectileHoldStartTime.Clear();
+            _projectileHoldCompleted.Clear();
             _lastWidthChangeTime.Clear();
             _lastWeaponSwitchTime.Clear();
             ProjectileHoldHelper.HoldingForProjectiles.Clear();
@@ -255,36 +260,24 @@ namespace SolidWallCohesion
                         continue;
                     }
 
-                    // A. Radius Shield Wall wajib: jika sudah masuk 50m infanteri / 140m archer lawan -> SHIELD WALL
-                    if (EnableAIAutoShieldWall && ShouldHoldShieldWallNow(form))
-                    {
-                        if (form.ArrangementOrder.OrderEnum != ArrangementOrder.ArrangementOrderEnum.ShieldWall)
-                        {
-                            form.SetArrangementOrder(ArrangementOrder.ArrangementOrderShieldWall);
-                        }
-                    }
-
-                    // B. CHARGE = HARAM untuk AI Infantry -> paksa ENGAGE (Advance) + SHIELD WALL
-                    bool isCharge = orderEnum == MovementOrder.MovementOrderEnum.Charge ||
-                                    orderEnum == MovementOrder.MovementOrderEnum.ChargeToTarget;
-                    if (isCharge && AIInfantryAdvanceInsteadOfCharge)
-                    {
-                        form.SetMovementOrder(MovementOrder.MovementOrderAdvance);
-                        if (EnableAIAutoShieldWall && form.ArrangementOrder.OrderEnum != ArrangementOrder.ArrangementOrderEnum.ShieldWall)
-                        {
-                            form.SetArrangementOrder(ArrangementOrder.ArrangementOrderShieldWall);
-                        }
-                        orderEnum = MovementOrder.MovementOrderEnum.Advance;
-                    }
-
-                    // C. Habiskan proyektil dulu (1 regimen STAY di tempat, anti jalan-stop-jalan-stop)
-                    if (AIDepleteProjectilesFirst)
+                    // A. Habiskan proyektil dulu (jarak efektif 20m - 32m, pakai Line agar benar-benar ngelempar, batas maks 12 detik agar tidak deadlock)
+                    bool inProjectileHold = false;
+                    if (AIDepleteProjectilesFirst && !_projectileHoldCompleted.Contains(form))
                     {
                         bool currentlyHolding = _projectileHoldPositions.ContainsKey(form);
-                        bool shouldHold = ShouldHoldPositionForProjectiles(form, currentlyHolding);
+                        float now = Mission.CurrentTime;
+                        float startTime = now;
+                        if (currentlyHolding)
+                        {
+                            _projectileHoldStartTime.TryGetValue(form, out startTime);
+                        }
+
+                        bool timedOut = currentlyHolding && (now - startTime >= MaxProjectileHoldSeconds);
+                        bool shouldHold = !timedOut && ShouldHoldPositionForProjectiles(form, currentlyHolding);
 
                         if (shouldHold)
                         {
+                            inProjectileHold = true;
                             WorldPosition holdPos;
                             if (!currentlyHolding)
                             {
@@ -297,10 +290,17 @@ namespace SolidWallCohesion
                                     holdPos = form.CreateNewOrderWorldPosition(WorldPosition.WorldPositionEnforcedCache.NavMeshVec3);
                                 }
                                 _projectileHoldPositions[form] = holdPos;
+                                _projectileHoldStartTime[form] = now;
                             }
                             else
                             {
                                 holdPos = _projectileHoldPositions[form];
+                            }
+
+                            // Pakai Line saat lempar javelin agar semua baris bisa melempar (ShieldWall memblokir lemparan)
+                            if (form.ArrangementOrder.OrderEnum == ArrangementOrder.ArrangementOrderEnum.ShieldWall)
+                            {
+                                form.SetArrangementOrder(ArrangementOrder.ArrangementOrderLine);
                             }
 
                             if (IsValidNavPos(holdPos))
@@ -313,16 +313,41 @@ namespace SolidWallCohesion
                             }
                             form.SetFiringOrder(FiringOrder.FiringOrderFireAtWill);
                             form.SetFacingOrder(FacingOrder.FacingOrderLookAtEnemy);
+                            continue;
                         }
                         else if (currentlyHolding)
                         {
-                            // Proyektil sudah habis atau musuh mendekat -> lepas dan maju ENGAGE!
+                            // Selesai fase lempar (habis / 12 detik / musuh < 18m) -> tandai selesai & langsung ShieldWall + Advance!
                             _projectileHoldPositions.Remove(form);
+                            _projectileHoldStartTime.Remove(form);
+                            _projectileHoldCompleted.Add(form);
                             form.SetMovementOrder(MovementOrder.MovementOrderAdvance);
                             if (EnableAIAutoShieldWall && form.ArrangementOrder.OrderEnum != ArrangementOrder.ArrangementOrderEnum.ShieldWall)
                             {
                                 form.SetArrangementOrder(ArrangementOrder.ArrangementOrderShieldWall);
                             }
+                            continue;
+                        }
+                    }
+
+                    // B. Radius Shield Wall wajib (hanya jika tidak sedang fase lempar javelin)
+                    if (!inProjectileHold && EnableAIAutoShieldWall && ShouldHoldShieldWallNow(form))
+                    {
+                        if (form.ArrangementOrder.OrderEnum != ArrangementOrder.ArrangementOrderEnum.ShieldWall)
+                        {
+                            form.SetArrangementOrder(ArrangementOrder.ArrangementOrderShieldWall);
+                        }
+                    }
+
+                    // C. CHARGE = HARAM untuk AI Infantry -> paksa ENGAGE (Advance) + SHIELD WALL
+                    bool isCharge = orderEnum == MovementOrder.MovementOrderEnum.Charge ||
+                                    orderEnum == MovementOrder.MovementOrderEnum.ChargeToTarget;
+                    if (isCharge && AIInfantryAdvanceInsteadOfCharge)
+                    {
+                        form.SetMovementOrder(MovementOrder.MovementOrderAdvance);
+                        if (EnableAIAutoShieldWall && form.ArrangementOrder.OrderEnum != ArrangementOrder.ArrangementOrderEnum.ShieldWall)
+                        {
+                            form.SetArrangementOrder(ArrangementOrder.ArrangementOrderShieldWall);
                         }
                     }
                 }
@@ -340,21 +365,14 @@ namespace SolidWallCohesion
             float closestEnemyDist = GetClosestEnemyDistance(form.Team.Side, myPos);
 
             // Jika musuh sudah terlalu dekat (< 18m), wajib melee
-            if (closestEnemyDist <= 18.0f || closestEnemyDist > 150.0f)
+            if (closestEnemyDist <= 18.0f || closestEnemyDist > 34.0f)
             {
                 return false;
             }
 
-            // Hysteresis: mulai hold di >= 12% thrown ammo, baru lepas setelah habis (< 4%)
+            // Jarak efektif javelin (18m - 34m): mulai hold di >= 12% thrown ammo, lepas di < 4%
             int thrownThresholdPct = alreadyHolding ? 4 : 12;
-            if (closestEnemyDist <= 46.0f && HasThrownAmmoPercentage(form, thrownThresholdPct))
-            {
-                return true;
-            }
-
-            // Jika archer kawan masih punya banyak panah di jarak 32-145m, tahan infanteri
-            int rangedThresholdPct = alreadyHolding ? 10 : 22;
-            if (closestEnemyDist > 32.0f && closestEnemyDist <= 145.0f && TeamHasRangedAmmoPercentage(form.Team, rangedThresholdPct))
+            if (HasThrownAmmoPercentage(form, thrownThresholdPct))
             {
                 return true;
             }
@@ -492,9 +510,7 @@ namespace SolidWallCohesion
                 return;
             }
 
-            float minDist = MinCombatSpacing;
-            float holdBuffer = minDist + 0.35f;
-            float stepBackThreshold = Math.Max(0.8f, minDist - 0.15f);
+            float maxSliderSpacing = MinCombatSpacing;
 
             for (int i = 0; i < agents.Count; i++)
             {
@@ -505,7 +521,7 @@ namespace SolidWallCohesion
                 }
 
                 Formation form = agent.Formation;
-                if (IsLooseOrScatter(form))
+                if (IsLooseOrScatter(form) || _projectileHoldPositions.ContainsKey(form))
                 {
                     ReleaseScriptedIfNeeded(agent);
                     continue;
@@ -533,12 +549,28 @@ namespace SolidWallCohesion
                     continue;
                 }
 
+                // Sesuaikan jarak gap dengan panjang senjata yang sedang dipegang (agar pedang pendek tetap bisa mukul & spear tetap di jarak tusuk!)
+                float weaponReach = GetWieldedMeleeReachMeters(agent);
+                float desiredSpacing;
+                if (weaponReach >= 1.50f)
+                {
+                    // Spear / Polearm: gunakan slider MinCombatSpacing tapi batasi agar musuh tetap dalam jangkauan tusuk spear!
+                    desiredSpacing = Math.Min(maxSliderSpacing, weaponReach + 0.35f);
+                    if (desiredSpacing < 1.55f) desiredSpacing = 1.55f;
+                }
+                else
+                {
+                    // Pedang / Kapak / Mace pendek: jangan di-lock di 2.5m! Biarkan mendekat ke jarak tebas (~1.05 - 1.25m)
+                    desiredSpacing = Math.Min(1.25f, Math.Max(0.95f, weaponReach + 0.20f));
+                }
+
+                float releaseDist = desiredSpacing + 0.30f;
                 Vec2 pos = agent.Position.AsVec2;
                 _nearbyBuffer.Clear();
-                Mission.GetNearbyEnemyAgents(pos, holdBuffer, agent.Team, _nearbyBuffer);
+                Mission.GetNearbyEnemyAgents(pos, releaseDist, agent.Team, _nearbyBuffer);
 
                 Agent closestEnemy = null;
-                float bestDistSq = holdBuffer * holdBuffer;
+                float bestDistSq = releaseDist * releaseDist;
                 for (int j = 0; j < _nearbyBuffer.Count; j++)
                 {
                     Agent enemy = _nearbyBuffer[j];
@@ -564,7 +596,6 @@ namespace SolidWallCohesion
                     continue;
                 }
 
-                float dist = (float)Math.Sqrt(bestDistSq);
                 Vec2 toEnemy = closestEnemy.Position.AsVec2 - pos;
                 if (toEnemy.LengthSquared < 0.001f)
                 {
@@ -573,24 +604,27 @@ namespace SolidWallCohesion
                 toEnemy.Normalize();
                 float faceAngle = toEnemy.RotationInRadians;
 
-                WorldPosition targetPos;
-                if (dist < stepBackThreshold)
+                // Tahan posisi di tempat menghadap musuh (tanpa paksa mundur yang bikin nabrak teman di belakang & jalan di tempat!)
+                WorldPosition holdPos = agent.GetWorldPosition();
+                if (IsValidNavPos(holdPos))
                 {
-                    Vec2 stepBack2D = pos - toEnemy * 0.50f;
-                    targetPos = new WorldPosition(Mission.Scene, new Vec3(stepBack2D.x, stepBack2D.y, agent.Position.z));
-                }
-                else
-                {
-                    // Jarak pas: tahan posisi di tempat (ada gap rapi, tidak tubruk dada)
-                    targetPos = agent.GetWorldPosition();
-                }
-
-                if (IsValidNavPos(targetPos))
-                {
-                    agent.SetScriptedPositionAndDirection(ref targetPos, faceAngle, false, Agent.AIScriptedFrameFlags.DoNotRun);
+                    agent.SetScriptedPositionAndDirection(ref holdPos, faceAngle, false, Agent.AIScriptedFrameFlags.DoNotRun);
                     _scriptedAgents.Add(agent.Index);
                 }
             }
+        }
+
+        private float GetWieldedMeleeReachMeters(Agent agent)
+        {
+            if (agent != null)
+            {
+                MissionWeapon w = agent.WieldedWeapon;
+                if (!w.IsEmpty && w.CurrentUsageItem != null && w.CurrentUsageItem.IsMeleeWeapon && w.CurrentUsageItem.WeaponLength > 0)
+                {
+                    return w.CurrentUsageItem.WeaponLength / 100.0f;
+                }
+            }
+            return 1.0f;
         }
 
         // =====================================================================

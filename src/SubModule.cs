@@ -164,6 +164,86 @@ namespace SolidWallCohesion
         }
     }
 
+    [HarmonyPatch(typeof(BehaviorCharge))]
+    internal static class PreventInfantryBehaviorChargePatch
+    {
+        [HarmonyPrefix]
+        [HarmonyPatch("GetAiWeight")]
+        private static bool GetAiWeightPrefix(BehaviorCharge __instance, ref float __result)
+        {
+            try
+            {
+                if (Mission.Current == null ||
+                    Mission.Current.Mode != MissionMode.Battle ||
+                    !Mission.Current.IsDeploymentFinished ||
+                    !Mission.Current.IsFieldBattle)
+                {
+                    return true;
+                }
+
+                var cfg = ModSettings.Instance;
+                if (cfg != null && (!cfg.EnableMod || !cfg.AIInfantryAdvanceInsteadOfCharge))
+                {
+                    return true;
+                }
+
+                Formation form = __instance != null ? __instance.Formation : null;
+                if (form != null &&
+                    form.IsAIControlled &&
+                    form.CountOfUnits >= 10 &&
+                    form.QuerySystem != null &&
+                    form.QuerySystem.IsInfantryFormation)
+                {
+                    __result = 0f;
+                    return false;
+                }
+            }
+            catch (Exception ex)
+            {
+                SubModule.Log("BehaviorCharge.GetAiWeight error: " + ex);
+            }
+            return true;
+        }
+    }
+
+    [HarmonyPatch(typeof(BehaviorCharge), "GetAiWeight")]
+    internal static class DisableAIInfantryChargeBehaviorPatch
+    {
+        [HarmonyPostfix]
+        private static void GetAiWeightPostfix(BehaviorCharge __instance, ref float __result)
+        {
+            try
+            {
+                if (Mission.Current == null ||
+                    Mission.Current.Mode != MissionMode.Battle ||
+                    !Mission.Current.IsDeploymentFinished ||
+                    !Mission.Current.IsFieldBattle)
+                {
+                    return;
+                }
+
+                var cfg = ModSettings.Instance;
+                if (cfg != null && (!cfg.EnableMod || !cfg.AIInfantryAdvanceInsteadOfCharge))
+                {
+                    return;
+                }
+
+                Formation f = __instance != null ? __instance.Formation : null;
+                if (f != null &&
+                    f.IsAIControlled &&
+                    f.CountOfUnits >= 10 &&
+                    f.QuerySystem != null &&
+                    f.QuerySystem.IsInfantryFormation)
+                {
+                    __result = 0f;
+                }
+            }
+            catch
+            {
+            }
+        }
+    }
+
     internal static class ProjectileHoldHelper
     {
         internal static readonly HashSet<Formation> HoldingForProjectiles = new HashSet<Formation>();
