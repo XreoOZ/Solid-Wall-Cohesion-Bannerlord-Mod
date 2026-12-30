@@ -81,6 +81,13 @@ namespace SolidWallCohesion
         // bit 0x80 = interior (shoulder-supported); low bits = rear supporter count (0..2)
         private static readonly ConcurrentDictionary<int, byte> AgentWallSupport =
             new ConcurrentDictionary<int, byte>();
+        private static readonly ConcurrentDictionary<Formation, List<float>> FormationRecentKills =
+            new ConcurrentDictionary<Formation, List<float>>();
+        private static readonly ConcurrentDictionary<Formation, List<float>> FormationRecentLosses =
+            new ConcurrentDictionary<Formation, List<float>>();
+        private static readonly ConcurrentDictionary<Formation, byte> WithdrawingFormations =
+            new ConcurrentDictionary<Formation, byte>();
+        private static readonly object KillLossLock = new object();
 
         private float _postDeployTimer;
         private float _playerEngageTimer;
@@ -180,6 +187,69 @@ namespace SolidWallCohesion
         {
             byte s;
             return AgentWallSupport.TryGetValue(agentIndex, out s) ? (s & 0x7F) : 0;
+        }
+
+        internal static void SetFormationWithdrawing(Formation form, bool withdrawing)
+        {
+            if (form == null)
+            {
+                return;
+            }
+            if (withdrawing)
+            {
+                WithdrawingFormations[form] = 1;
+            }
+            else
+            {
+                byte ignored;
+                WithdrawingFormations.TryRemove(form, out ignored);
+            }
+        }
+
+        internal static bool IsFormationWithdrawing(Formation form)
+        {
+            return form != null && WithdrawingFormations.ContainsKey(form);
+        }
+
+        internal static void GetFormationRecentKillLoss(Formation form, float now, float windowSeconds, out int kills, out int losses)
+        {
+            kills = 0;
+            losses = 0;
+            if (form == null)
+            {
+                return;
+            }
+
+            float cutoff = now - windowSeconds;
+            lock (KillLossLock)
+            {
+                List<float> kList;
+                if (FormationRecentKills.TryGetValue(form, out kList) && kList != null)
+                {
+                    PruneTimestamps(kList, cutoff);
+                    kills = kList.Count;
+                }
+
+                List<float> lList;
+                if (FormationRecentLosses.TryGetValue(form, out lList) && lList != null)
+                {
+                    PruneTimestamps(lList, cutoff);
+                    losses = lList.Count;
+                }
+            }
+        }
+
+        private static void PruneTimestamps(List<float> list, float cutoff)
+        {
+            int removeCount = 0;
+            while (removeCount < list.Count && list[removeCount] < cutoff)
+            {
+                removeCount++;
+            }
+            if (removeCount > 0)
+            {
+                list.RemoveRange(0, removeCount);
+            }
         }
 
         private byte ComputeWallSupport(Agent agent, Formation formation)
@@ -480,6 +550,30 @@ namespace SolidWallCohesion
             base.OnAgentRemoved(affectedAgent, affectorAgent, agentState, blow);
             if (affectedAgent != null)
             {
+                if (Mission != null && Mission.IsFieldBattle && Mission.IsDeploymentFinished && affectedAgent.IsHuman)
+                {
+                    float now = Mission.CurrentTime;
+                    lock (KillLossLock)
+                    {
+                        if (affectedAgent.Formation != null)
+                        {
+                            List<float> losses = FormationRecentLosses.GetOrAdd(affectedAgent.Formation, delegate { return new List<float>(16); });
+                            losses.Add(now);
+                        }
+
+                        if (affectorAgent != null &&
+                            affectorAgent.IsHuman &&
+                            affectorAgent.Formation != null &&
+                            affectorAgent.Team != null &&
+                            affectedAgent.Team != null &&
+                            affectorAgent.Team.Side != affectedAgent.Team.Side)
+                        {
+                            List<float> kills = FormationRecentKills.GetOrAdd(affectorAgent.Formation, delegate { return new List<float>(16); });
+                            kills.Add(now);
+                        }
+                    }
+                }
+
                 _lastWeaponSwitchTime.Remove(affectedAgent.Index);
                 _lastAgentWarcryTime.Remove(affectedAgent.Index);
                 byte ignored;
@@ -521,6 +615,12 @@ namespace SolidWallCohesion
             AgentWallSupport.Clear();
             FormationWallBraceStrength.Clear();
             FormationAllyToEnemyPowerRatio.Clear();
+            WithdrawingFormations.Clear();
+            lock (KillLossLock)
+            {
+                FormationRecentKills.Clear();
+                FormationRecentLosses.Clear();
+            }
             _allyWallCount = 0;
             _allyChargingIntoWallCount = 0;
             _enemyWallCount = 0;

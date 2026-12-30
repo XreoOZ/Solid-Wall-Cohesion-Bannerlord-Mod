@@ -29,7 +29,8 @@ namespace SolidWallCohesion
             Approach,
             JavelinVolley,
             Reform,
-            EngageLine
+            EngageLine,
+            TacticalWithdraw
         }
 
         private const float VolleyEnterEdgeMin = 10.0f;
@@ -39,10 +40,14 @@ namespace SolidWallCohesion
         private const float VolleyInactivityTimeout = 5.0f;
         private const float MaxReformWaitSeconds = 2.5f;
         private const float EngagePosDeadbandSq = 1.44f; // 1.2m anti-jitter hysteresis
+        private const float WithdrawCooldownSeconds = 28.0f;
+        private const float WithdrawMaxDurationSeconds = 6.5f;
+        private const int MaxWithdrawalsPerBattle = 2;
 
         private WallState _state = WallState.Approach;
         private WorldPosition _holdPos = WorldPosition.Invalid;
         private WorldPosition _lastCommittedMovePos = WorldPosition.Invalid;
+        private WorldPosition _withdrawTargetPos = WorldPosition.Invalid;
         private Vec2 _lastCommittedFacing = Vec2.Invalid;
         private float _stateStartTime;
         private float _engageHoldStartTime = -999f;
@@ -52,6 +57,9 @@ namespace SolidWallCohesion
         private bool _isHoldingShieldWall;
         private bool _clashAnchored;
         private float _clashAnchorLastContactTime = -999f;
+        private float _withdrawStartTime = -999f;
+        private float _lastWithdrawEndTime = -999f;
+        private int _withdrawCount;
 
         public BehaviorSolidWallInfantry(Formation formation)
             : base(formation)
@@ -76,6 +84,7 @@ namespace SolidWallCohesion
         private static bool EnableAntiWrapWidthBrace { get { return Cfg == null || Cfg.EnableAntiWrapWidthBrace; } }
         private static bool EnableOrganicWaveFrontline { get { return Cfg == null || Cfg.EnableOrganicWaveFrontline; } }
         private static bool EnableDisadvantageAntiBait { get { return Cfg == null || Cfg.EnableDisadvantageAntiBait; } }
+        private static bool EnableTacticalWithdrawal { get { return Cfg == null || Cfg.EnableTacticalWithdrawal; } }
 
         public override TextObject GetBehaviorString()
         {
@@ -87,10 +96,15 @@ namespace SolidWallCohesion
             _state = WallState.Approach;
             _holdPos = WorldPosition.Invalid;
             _lastCommittedMovePos = WorldPosition.Invalid;
+            _withdrawTargetPos = WorldPosition.Invalid;
             _lastCommittedFacing = Vec2.Invalid;
             _engageHoldStartTime = -999f;
             _clashAnchored = false;
             _clashAnchorLastContactTime = -999f;
+            _withdrawStartTime = -999f;
+            _lastWithdrawEndTime = -999f;
+            _withdrawCount = 0;
+            SolidWallCohesionBehavior.SetFormationWithdrawing(Formation, false);
             _stateStartTime = Mission.Current != null ? Mission.Current.CurrentTime : 0f;
             CalculateCurrentOrder();
             Formation.SetMovementOrder(CurrentOrder);
@@ -104,11 +118,16 @@ namespace SolidWallCohesion
             _state = WallState.Approach;
             _holdPos = WorldPosition.Invalid;
             _lastCommittedMovePos = WorldPosition.Invalid;
+            _withdrawTargetPos = WorldPosition.Invalid;
             _lastCommittedFacing = Vec2.Invalid;
             _volleyCompleted = false;
             _isHoldingShieldWall = false;
             _clashAnchored = false;
             _clashAnchorLastContactTime = -999f;
+            _withdrawStartTime = -999f;
+            _lastWithdrawEndTime = -999f;
+            _withdrawCount = 0;
+            SolidWallCohesionBehavior.SetFormationWithdrawing(Formation, false);
         }
 
         protected override float GetAiWeight()
@@ -306,6 +325,34 @@ namespace SolidWallCohesion
             bool withinInfantryTrigger = edgeGap <= ShieldWallInfantryTriggerDist;
 
             // =================================================================
+            // ACTIVE ORDERLY TACTICAL WITHDRAWAL (runs BEFORE melee anchor lock!)
+            // Pulls back ~16-20m in Shield Wall to safer/higher ground or nearby allies.
+            // Strictly capped by duration, distance, cooldown, and max count per battle.
+            // =================================================================
+            if (_state == WallState.TacticalWithdraw)
+            {
+                _isHoldingShieldWall = true;
+                SolidWallCohesionBehavior.SetFormationWithdrawing(Formation, true);
+
+                bool timedOut = (now - _withdrawStartTime) >= WithdrawMaxDurationSeconds;
+                bool invalidTarget = !_withdrawTargetPos.IsValid;
+                bool arrived = !invalidTarget && myCenter.DistanceSquared(_withdrawTargetPos.AsVec2) <= 12.25f;
+
+                if (timedOut || invalidTarget || arrived)
+                {
+                    _lastWithdrawEndTime = now;
+                    SolidWallCohesionBehavior.SetFormationWithdrawing(Formation, false);
+                    TransitionTo(WallState.Reform, now, myCenter);
+                }
+                else
+                {
+                    CurrentOrder = MovementOrder.MovementOrderMove(_withdrawTargetPos);
+                    CurrentFacingOrder = FacingOrder.FacingOrderLookAtDirection(dirToEnemy);
+                    return;
+                }
+            }
+
+            // =================================================================
             // MELEE ANCHOR LOCK (ELIMINATES SCISSOR-BLADE "X" CROSSING!):
             // Once soldiers are physically fighting in melee contact, FREEZE the formation rectangle's
             // center & facing completely so moving/adjusting by the player NEVER causes the AI wall
@@ -336,6 +383,44 @@ namespace SolidWallCohesion
                 if (sinceContact >= 2.2f && edgeGap > 4.5f)
                 {
                     _clashAnchored = false;
+                }
+            }
+
+            // TACTICAL WITHDRAWAL RED-FLAG CHECK (kill-trade bleed or flanked + losing trades)
+            if ((_clashAnchored || edgeGap <= 10.0f) &&
+                EnableTacticalWithdrawal &&
+                Formation.CountOfUnits >= 12 &&
+                _withdrawCount < MaxWithdrawalsPerBattle &&
+                (now - _lastWithdrawEndTime) >= WithdrawCooldownSeconds)
+            {
+                int recentKills;
+                int recentLosses;
+                SolidWallCohesionBehavior.GetFormationRecentKillLoss(Formation, now, 15.0f, out recentKills, out recentLosses);
+
+                Vec2 wallRefFacing = _lastCommittedFacing.IsValid
+                    ? _lastCommittedFacing
+                    : (Formation.Direction.LengthSquared > 0.01f ? Formation.Direction.Normalized() : dirToEnemy);
+                bool isFlanked = IsBeingFlanked(Formation, myCenter, wallRefFacing);
+
+                bool flankedRedFlag = isFlanked && recentLosses >= 8 && recentLosses >= Math.Max(1, recentKills) * 2.0f;
+                bool bleedRedFlag = recentLosses >= 12 && recentLosses >= Math.Max(1, recentKills) * 2.5f;
+
+                if (flankedRedFlag || bleedRedFlag)
+                {
+                    WorldPosition withdrawPos = PickSafeWithdrawPosition(Mission.Current.Scene, Formation, myCenter, dirToEnemy);
+                    if (withdrawPos.IsValid && withdrawPos.AsVec2.DistanceSquared(myCenter) >= 64.0f)
+                    {
+                        _clashAnchored = false;
+                        _withdrawCount++;
+                        _withdrawStartTime = now;
+                        _withdrawTargetPos = withdrawPos;
+                        _state = WallState.TacticalWithdraw;
+                        _isHoldingShieldWall = true;
+                        SolidWallCohesionBehavior.SetFormationWithdrawing(Formation, true);
+                        CurrentOrder = MovementOrder.MovementOrderMove(_withdrawTargetPos);
+                        CurrentFacingOrder = FacingOrder.FacingOrderLookAtDirection(dirToEnemy);
+                        return;
+                    }
                 }
             }
 
@@ -1275,6 +1360,139 @@ namespace SolidWallCohesion
                     a.EnforceShieldUsage(Agent.UsageDirection.None);
                 }
             }
+        }
+
+        private static bool IsBeingFlanked(Formation form, Vec2 myCenter, Vec2 wallFacing)
+        {
+            if (form == null || form.Team == null || Mission.Current == null || Mission.Current.Teams == null)
+            {
+                return false;
+            }
+
+            float maxDistSq = 24.0f * 24.0f;
+            var teams = Mission.Current.Teams;
+            for (int t = 0; t < teams.Count; t++)
+            {
+                Team other = teams[t];
+                if (other == null || !other.IsValid || !form.Team.IsEnemyOf(other) || other.FormationsIncludingEmpty == null)
+                {
+                    continue;
+                }
+
+                var forms = other.FormationsIncludingEmpty;
+                for (int f = 0; f < forms.Count; f++)
+                {
+                    Formation ef = forms[f];
+                    if (ef == null || ef.CountOfUnits < 8)
+                    {
+                        continue;
+                    }
+
+                    Vec2 toEf = ef.CachedAveragePosition - myCenter;
+                    float dSq = toEf.LengthSquared;
+                    if (dSq > 0.01f && dSq <= maxDistSq)
+                    {
+                        toEf.Normalize();
+                        if (Vec2.DotProduct(wallFacing, toEf) < 0.25f)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+            return false;
+        }
+
+        private static WorldPosition PickSafeWithdrawPosition(Scene scene, Formation form, Vec2 myCenter, Vec2 dirToEnemy)
+        {
+            if (scene == null || form == null || Mission.Current == null)
+            {
+                return WorldPosition.Invalid;
+            }
+
+            Vec2 backDir = -dirToEnemy;
+            if (backDir.LengthSquared < 0.001f)
+            {
+                return WorldPosition.Invalid;
+            }
+            backDir.Normalize();
+
+            // 1. Prefer pulling back 18m toward a healthy allied infantry/ranged formation behind us
+            if (form.Team != null && form.Team.FormationsIncludingEmpty != null)
+            {
+                Formation bestAlly = null;
+                float bestAllyDistSq = float.MaxValue;
+                var forms = form.Team.FormationsIncludingEmpty;
+                for (int f = 0; f < forms.Count; f++)
+                {
+                    Formation af = forms[f];
+                    if (af == null || af == form || af.CountOfUnits < 15 || af.QuerySystem == null)
+                    {
+                        continue;
+                    }
+                    if (!af.QuerySystem.IsInfantryFormation && !af.QuerySystem.IsRangedFormation)
+                    {
+                        continue;
+                    }
+
+                    Vec2 toAlly = af.CachedAveragePosition - myCenter;
+                    float dSq = toAlly.LengthSquared;
+                    if (dSq >= 18.0f * 18.0f && dSq <= 65.0f * 65.0f)
+                    {
+                        Vec2 dirAlly = toAlly.Normalized();
+                        if (Vec2.DotProduct(backDir, dirAlly) > 0.35f && dSq < bestAllyDistSq)
+                        {
+                            bestAllyDistSq = dSq;
+                            bestAlly = af;
+                        }
+                    }
+                }
+
+                if (bestAlly != null)
+                {
+                    Vec2 stepDir = (bestAlly.CachedAveragePosition - myCenter).Normalized();
+                    Vec2 cand = myCenter + stepDir * 18.0f;
+                    if (Mission.Current.IsPositionInsideBoundaries(cand))
+                    {
+                        float z = 0f;
+                        scene.GetHeightAtPoint(cand, BodyFlags.CommonCollisionExcludeFlagsForCombat, ref z);
+                        WorldPosition wp = new WorldPosition(scene, new Vec3(cand.x, cand.y, z));
+                        if (wp.IsValid && wp.GetNavMesh() != UIntPtr.Zero)
+                        {
+                            return wp;
+                        }
+                    }
+                }
+            }
+
+            // 2. Otherwise sample 3 directions behind us (0 deg, +25 deg, -25 deg) at 18m and pick highest terrain z (high ground!)
+            float[] anglesRad = new float[] { 0.0f, 0.4363323f, -0.4363323f };
+            WorldPosition bestWp = WorldPosition.Invalid;
+            float bestZ = float.MinValue;
+
+            for (int i = 0; i < anglesRad.Length; i++)
+            {
+                float c = (float)Math.Cos(anglesRad[i]);
+                float s = (float)Math.Sin(anglesRad[i]);
+                Vec2 rotDir = new Vec2(backDir.x * c - backDir.y * s, backDir.x * s + backDir.y * c);
+                Vec2 cand = myCenter + rotDir * 18.0f;
+
+                if (!Mission.Current.IsPositionInsideBoundaries(cand))
+                {
+                    continue;
+                }
+
+                float z = 0f;
+                scene.GetHeightAtPoint(cand, BodyFlags.CommonCollisionExcludeFlagsForCombat, ref z);
+                WorldPosition wp = new WorldPosition(scene, new Vec3(cand.x, cand.y, z));
+                if (wp.IsValid && wp.GetNavMesh() != UIntPtr.Zero && z > bestZ)
+                {
+                    bestZ = z;
+                    bestWp = wp;
+                }
+            }
+
+            return bestWp;
         }
 
         internal static WorldPosition MakeSafeWorldPosition(Scene scene, Vec2 target2D, Formation fallbackForm)

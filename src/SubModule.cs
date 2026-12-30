@@ -632,6 +632,15 @@ namespace SolidWallCohesion
                 }
             }
 
+            // Orderly tactical withdrawal: prioritize stepping back cleanly in Shield Wall instead of staying glued in melee
+            if (SolidWallCohesionBehavior.IsFormationWithdrawing(form))
+            {
+                hac.OverrideBehaviorParams(HumanAIComponent.AISimpleBehaviorKind.GoToPos, 2.0f, 1.0f, 8.0f, 2.5f, 14.0f);
+                hac.OverrideBehaviorParams(HumanAIComponent.AISimpleBehaviorKind.Melee, 2.5f, 1.2f, 1.0f, 2.0f, 0.05f);
+                hac.SyncBehaviorParamsIfNecessary();
+                return;
+            }
+
             ArrangementOrder.ArrangementOrderEnum arr = form.ArrangementOrder.OrderEnum;
             if (arr != ArrangementOrder.ArrangementOrderEnum.ShieldWall &&
                 arr != ArrangementOrder.ArrangementOrderEnum.Line &&

@@ -52,6 +52,7 @@ namespace SolidWallCohesion
         private bool _enableAntiWrapWidthBrace = true;
         private bool _enableOrganicWaveFrontline = true;
         private bool _enableDisadvantageAntiBait = true;
+        private bool _enableTacticalWithdrawal = true;
 
         private float _closeCohesionRadius = 3.0f;
         private float _supportRadius = 10.0f;
@@ -233,6 +234,7 @@ namespace SolidWallCohesion
             EnableAntiWrapWidthBrace = true;
             EnableOrganicWaveFrontline = true;
             EnableDisadvantageAntiBait = true;
+            EnableTacticalWithdrawal = true;
         }
 
         [SettingPropertyFloatingInteger("Close Cohesion Radius (m)", 1.5f, 6.0f, "0.0 'm'", HintText = "Shoulder-to-shoulder distance to nearest ally.", Order = 0, RequireRestart = false)]
@@ -409,6 +411,14 @@ namespace SolidWallCohesion
         {
             get { return _enableDisadvantageAntiBait; }
             set { if (_enableDisadvantageAntiBait != value) { _enableDisadvantageAntiBait = value; OnPropertyChanged(); } }
+        }
+
+        [SettingPropertyBool("AI Orderly Tactical Withdrawal", HintText = "AI infantry pulls back ~16-20m in Shield Wall to safer/higher ground or nearby allies if flanked or losing the kill-trade badly (e.g. 15 losses vs 5 kills). Strictly capped (28s cooldown, max 2x) so they never kite to the map edge.", Order = 8, RequireRestart = false)]
+        [SettingPropertyGroup("5. Anti-Charge Wall Realism", GroupOrder = 4)]
+        public bool EnableTacticalWithdrawal
+        {
+            get { return _enableTacticalWithdrawal; }
+            set { if (_enableTacticalWithdrawal != value) { _enableTacticalWithdrawal = value; OnPropertyChanged(); } }
         }
     }
 }
