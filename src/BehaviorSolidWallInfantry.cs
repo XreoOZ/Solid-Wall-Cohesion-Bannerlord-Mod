@@ -60,6 +60,9 @@ namespace SolidWallCohesion
         private float _withdrawStartTime = -999f;
         private float _lastWithdrawEndTime = -999f;
         private int _withdrawCount;
+        private float _skirmishActiveSince = -999f;
+        private int _skirmishLastAmmoCount = -1;
+        private bool _yieldMovementToSkirmish;
 
         public BehaviorSolidWallInfantry(Formation formation)
             : base(formation)
@@ -104,6 +107,9 @@ namespace SolidWallCohesion
             _withdrawStartTime = -999f;
             _lastWithdrawEndTime = -999f;
             _withdrawCount = 0;
+            _skirmishActiveSince = -999f;
+            _skirmishLastAmmoCount = -1;
+            _yieldMovementToSkirmish = false;
             SolidWallCohesionBehavior.SetFormationWithdrawing(Formation, false);
             _stateStartTime = Mission.Current != null ? Mission.Current.CurrentTime : 0f;
             CalculateCurrentOrder();
@@ -127,6 +133,9 @@ namespace SolidWallCohesion
             _withdrawStartTime = -999f;
             _lastWithdrawEndTime = -999f;
             _withdrawCount = 0;
+            _skirmishActiveSince = -999f;
+            _skirmishLastAmmoCount = -1;
+            _yieldMovementToSkirmish = false;
             SolidWallCohesionBehavior.SetFormationWithdrawing(Formation, false);
         }
 
@@ -158,7 +167,20 @@ namespace SolidWallCohesion
                 return;
             }
 
+            _yieldMovementToSkirmish = false;
             CalculateCurrentOrder();
+
+            if (_yieldMovementToSkirmish)
+            {
+                if (Formation.ArrangementOrder.OrderEnum == ArrangementOrder.ArrangementOrderEnum.ShieldWall)
+                {
+                    Formation.SetArrangementOrder(ArrangementOrder.ArrangementOrderLine);
+                }
+                Formation.SetFiringOrder(FiringOrder.FiringOrderFireAtWill);
+                ReleaseShieldForThrowers(Formation);
+                return;
+            }
+
             Formation.SetMovementOrder(CurrentOrder);
 
             // Smooth facing updates (~8 deg threshold) so formations pivot naturally with player maneuvers without shuddering
@@ -323,6 +345,83 @@ namespace SolidWallCohesion
                                       Formation.QuerySystem.HasRecentlyTakenRangedDamage ||
                                       IsEnemyRangedWithin(Formation, ShieldWallRangedTriggerDist);
             bool withinInfantryTrigger = edgeGap <= ShieldWallInfantryTriggerDist;
+
+            // =================================================================
+            // INFANTRY AUTO-SKIRMISH (DEFAULTS ON FOR THROWN-WEAPON FORMATIONS):
+            // Closes into throwing band, holds/kites in Line + FireAtWill until
+            // projectiles are depleted (or 8s stalemate), then auto-turns OFF
+            // and resumes disciplined Shield Wall advance/melee!
+            // =================================================================
+            if (SolidWallCohesionBehavior.IsFormationSkirmishing(Formation))
+            {
+                int skWithAmmo, skSampled, skTotalAmmo;
+                CountThrownAmmo(Formation, out skWithAmmo, out skSampled, out skTotalAmmo);
+                bool hasRemaining = skSampled > 0 && skWithAmmo > 0 && (skSampled < 15 || skWithAmmo * 100 >= skSampled * 4);
+                if (!hasRemaining)
+                {
+                    _skirmishActiveSince = -999f;
+                    _skirmishLastAmmoCount = -1;
+                    SolidWallCohesionBehavior.SetFormationSkirmishing(Formation, false);
+                }
+                else
+                {
+                    float infDist = Math.Max(6.0f, Cfg != null ? Cfg.SkirmishInfantryDist : 12.0f);
+                    if (edgeGap > infDist + 8.0f)
+                    {
+                        _skirmishActiveSince = -999f;
+                        _holdPos = WorldPosition.Invalid;
+                        _isHoldingShieldWall = underMissileThreat;
+                        Vec2 approachFacing = ComputeAcyclicWallFacing(Formation, target, dirToEnemy, centerDist);
+                        float legDist = 24.0f;
+                        Vec2 engageCenter = ComputeEngagementCenter(enemyCenter, approachFacing, enemyHalfExtent, myHalfDepth, combatGap);
+                        float distToEngage = myCenter.Distance(engageCenter);
+                        Vec2 stepTarget2D = distToEngage > legDist ? (myCenter + dirToEnemy * legDist) : engageCenter;
+                        WorldPosition stepWp = MakeSafeWorldPosition(Mission.Current.Scene, stepTarget2D, Formation);
+                        CurrentOrder = MovementOrder.MovementOrderMove(stepWp);
+                        CurrentFacingOrder = FacingOrder.FacingOrderLookAtDirection(dirToEnemy);
+                        return;
+                    }
+
+                    bool justEnteredBand = _skirmishActiveSince < 0f;
+                    if (justEnteredBand || skTotalAmmo < _skirmishLastAmmoCount || Formation.QuerySystem.MakingRangedAttackRatio > 0.005f)
+                    {
+                        _skirmishActiveSince = now;
+                        _skirmishLastAmmoCount = skTotalAmmo;
+                    }
+
+                    if ((now - _skirmishActiveSince) >= 8.0f)
+                    {
+                        _skirmishActiveSince = -999f;
+                        _skirmishLastAmmoCount = -1;
+                        SolidWallCohesionBehavior.SetFormationSkirmishing(Formation, false);
+                    }
+                    else
+                    {
+                        _isHoldingShieldWall = false;
+                        if (Formation.ArrangementOrder.OrderEnum == ArrangementOrder.ArrangementOrderEnum.ShieldWall)
+                        {
+                            Formation.SetArrangementOrder(ArrangementOrder.ArrangementOrderLine);
+                        }
+                        Formation.SetFiringOrder(FiringOrder.FiringOrderFireAtWill);
+                        ReleaseShieldForThrowers(Formation);
+
+                        if (edgeGap < infDist + 2.0f)
+                        {
+                            _yieldMovementToSkirmish = true;
+                            return;
+                        }
+
+                        if (justEnteredBand)
+                        {
+                            _holdPos = WorldPosition.Invalid;
+                        }
+                        WorldPosition holdWp = GetOrCreateHoldPosition(myCenter);
+                        CurrentOrder = MovementOrder.MovementOrderMove(holdWp);
+                        CurrentFacingOrder = FacingOrder.FacingOrderLookAtDirection(dirToEnemy);
+                        return;
+                    }
+                }
+            }
 
             // =================================================================
             // ACTIVE ORDERLY TACTICAL WITHDRAWAL (runs BEFORE melee anchor lock!)
@@ -1290,7 +1389,29 @@ namespace SolidWallCohesion
             CountThrownAmmo(form, out withAmmo, out sampled, out ignoredTotal);
         }
 
-        private static void CountThrownAmmo(Formation form, out int withAmmo, out int sampled, out int totalAmmo)
+        internal static bool HasThrownAmmoForSkirmishStart(Formation form)
+        {
+            if (form == null)
+            {
+                return false;
+            }
+            int withAmmo, sampled, totalAmmo;
+            CountThrownAmmo(form, out withAmmo, out sampled, out totalAmmo);
+            return sampled > 0 && withAmmo * 100 >= sampled * 8;
+        }
+
+        internal static bool HasThrownAmmoRemaining(Formation form)
+        {
+            if (form == null)
+            {
+                return false;
+            }
+            int withAmmo, sampled, totalAmmo;
+            CountThrownAmmo(form, out withAmmo, out sampled, out totalAmmo);
+            return sampled > 0 && withAmmo > 0 && (sampled < 15 || withAmmo * 100 >= sampled * 4);
+        }
+
+        internal static void CountThrownAmmo(Formation form, out int withAmmo, out int sampled, out int totalAmmo)
         {
             withAmmo = 0;
             sampled = 0;
@@ -1341,7 +1462,7 @@ namespace SolidWallCohesion
             return sum;
         }
 
-        private static void ReleaseShieldForThrowers(Formation form)
+        internal static void ReleaseShieldForThrowers(Formation form)
         {
             if (form == null)
             {

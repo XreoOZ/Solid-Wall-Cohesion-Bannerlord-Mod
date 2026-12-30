@@ -57,6 +57,7 @@ namespace SolidWallCohesion
         // 6. Skirmish & Archer Realism
         private bool _enableSkirmishOrderButton = true;
         private bool _enableAIArcherAutoSkirmish = true;
+        private bool _enableInfantryAutoSkirmish = true;
         private float _skirmishArcherInfantryDist = 100.0f;
         private float _skirmishArcherCavalryDist = 150.0f;
         private float _skirmishInfantryDist = 12.0f;
@@ -246,6 +247,7 @@ namespace SolidWallCohesion
 
             EnableSkirmishOrderButton = true;
             EnableAIArcherAutoSkirmish = true;
+            EnableInfantryAutoSkirmish = true;
             SkirmishArcherInfantryDist = 100.0f;
             SkirmishArcherCavalryDist = 150.0f;
             SkirmishInfantryDist = 12.0f;
@@ -452,7 +454,15 @@ namespace SolidWallCohesion
             set { if (_enableAIArcherAutoSkirmish != value) { _enableAIArcherAutoSkirmish = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyFloatingInteger("Skirmish Distance: Archers vs Infantry", 35.0f, 160.0f, "0 'm'", HintText = "Distance at which skirmishing archer/crossbow formations shoot-and-scoot away from approaching infantry.", Order = 2, RequireRestart = false)]
+        [SettingPropertyBool("Infantry: Auto-Skirmish Until Out of Projectiles", HintText = "Infantry formations carrying thrown weapons (javelins/axes/etc.) start with Skirmish ON so they deplete their projectiles before advancing into melee, and automatically turn Skirmish OFF when empty.", Order = 2, RequireRestart = false)]
+        [SettingPropertyGroup("6. Skirmish & Archer Realism", GroupOrder = 5)]
+        public bool EnableInfantryAutoSkirmish
+        {
+            get { return _enableInfantryAutoSkirmish; }
+            set { if (_enableInfantryAutoSkirmish != value) { _enableInfantryAutoSkirmish = value; OnPropertyChanged(); } }
+        }
+
+        [SettingPropertyFloatingInteger("Skirmish Distance: Archers vs Infantry", 35.0f, 160.0f, "0 'm'", HintText = "Distance at which skirmishing archer/crossbow formations shoot-and-scoot away from approaching infantry.", Order = 3, RequireRestart = false)]
         [SettingPropertyGroup("6. Skirmish & Archer Realism", GroupOrder = 5)]
         public float SkirmishArcherInfantryDist
         {
@@ -460,7 +470,7 @@ namespace SolidWallCohesion
             set { if (_skirmishArcherInfantryDist != value) { _skirmishArcherInfantryDist = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyFloatingInteger("Skirmish Distance: Archers vs Cavalry", 50.0f, 220.0f, "0 'm'", HintText = "Distance at which skirmishing archer/crossbow formations shoot-and-scoot away from approaching cavalry/horse archers.", Order = 3, RequireRestart = false)]
+        [SettingPropertyFloatingInteger("Skirmish Distance: Archers vs Cavalry", 50.0f, 220.0f, "0 'm'", HintText = "Distance at which skirmishing archer/crossbow formations shoot-and-scoot away from approaching cavalry/horse archers.", Order = 4, RequireRestart = false)]
         [SettingPropertyGroup("6. Skirmish & Archer Realism", GroupOrder = 5)]
         public float SkirmishArcherCavalryDist
         {
@@ -468,7 +478,7 @@ namespace SolidWallCohesion
             set { if (_skirmishArcherCavalryDist != value) { _skirmishArcherCavalryDist = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyFloatingInteger("Skirmish Distance: Infantry Skirmishers", 6.0f, 40.0f, "0 'm'", HintText = "Closer safe distance for infantry skirmishers (javelin/thrown) when Skirmish is ON (cavalry triggers at 1.6x this distance, ~19m).", Order = 4, RequireRestart = false)]
+        [SettingPropertyFloatingInteger("Skirmish Distance: Infantry Skirmishers", 6.0f, 40.0f, "0 'm'", HintText = "Closer safe distance for infantry skirmishers (javelin/thrown) when Skirmish is ON (cavalry triggers at 1.6x this distance, ~19m).", Order = 5, RequireRestart = false)]
         [SettingPropertyGroup("6. Skirmish & Archer Realism", GroupOrder = 5)]
         public float SkirmishInfantryDist
         {
@@ -476,7 +486,7 @@ namespace SolidWallCohesion
             set { if (_skirmishInfantryDist != value) { _skirmishInfantryDist = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyBool("Hold Fire: Keep Bows Drawn (No Melee Swap)", HintText = "When Fire at Will is OFF, archers and crossbowmen keep holding their bow/crossbow ready (unless an enemy closes within 6.5m) instead of swapping to melee weapons.", Order = 5, RequireRestart = false)]
+        [SettingPropertyBool("Hold Fire: Keep Bows Drawn (No Melee Swap)", HintText = "When Fire at Will is OFF, archers and crossbowmen keep holding their bow/crossbow ready (unless an enemy closes within 6.5m) instead of swapping to melee weapons.", Order = 6, RequireRestart = false)]
         [SettingPropertyGroup("6. Skirmish & Archer Realism", GroupOrder = 5)]
         public bool KeepBowOnHoldFire
         {
