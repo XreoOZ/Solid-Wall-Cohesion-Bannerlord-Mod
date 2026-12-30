@@ -278,6 +278,18 @@ namespace SolidWallCohesion
                 return;
             }
 
+            // Widen deep narrow cubes/blobs (> 4 ranks) into a proper 3-4 rank Shield Wall!
+            if (line != null && line.RankCount > 4 && form.CountOfUnits >= 30)
+            {
+                float desiredLineWidth = Clamp(form.MaximumWidth * 0.30f, form.MinimumWidth, maxTwoRankWidth);
+                if (desiredLineWidth > form.Width + 2.5f)
+                {
+                    form.SetFormOrder(FormOrder.FormOrderCustom(desiredLineWidth), true);
+                    _lastRankFixTime = now;
+                    return;
+                }
+            }
+
             // Anti-Wrap Width Brace: if an enemy infantry mob is recklessly Charging toward us within 45m,
             // smoothly widen our wall (always staying >= 2 ranks deep!) so they cannot wrap around both flanks!
             if (EnableAntiWrapWidthBrace)

@@ -237,6 +237,8 @@ namespace SolidWallCohesion
             typeof(FormationAI).GetField("_formation", BindingFlags.Instance | BindingFlags.NonPublic);
         private static readonly FieldInfo BehaviorsField =
             typeof(FormationAI).GetField("_behaviors", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly FieldInfo SpecialBehaviorDataField =
+            typeof(FormationAI).GetField("_specialBehaviorData", BindingFlags.Instance | BindingFlags.NonPublic);
 
         [HarmonyPrefix]
         [HarmonyPatch("FindBestBehavior")]
@@ -403,6 +405,17 @@ namespace SolidWallCohesion
                     }
 
                     solidWall.WeightFactor = Math.Max(3.0f, maxAnyWeight * 2.0f);
+
+                    // Clear Bannerlord's Sergeant AI (_specialBehaviorData) so delegated player formations
+                    // NEVER have BehaviorSolidWallInfantry overwritten by vanilla BehaviorCharge/BehaviorAdvance!
+                    if (SpecialBehaviorDataField != null)
+                    {
+                        System.Collections.IList specialList = SpecialBehaviorDataField.GetValue(__instance) as System.Collections.IList;
+                        if (specialList != null && specialList.Count > 0)
+                        {
+                            specialList.Clear();
+                        }
+                    }
                 }
             }
             catch (Exception ex)
@@ -497,7 +510,7 @@ namespace SolidWallCohesion
         {
             try
             {
-                if (agent == null || agentDrivenProperties == null || !agent.IsHuman || agent.HasMount || agent.IsRangedCached)
+                if (agent == null || agentDrivenProperties == null || !agent.IsHuman || agent.HasMount || (agent.IsRangedCached && !agent.HasThrownCached))
                 {
                     return;
                 }
@@ -609,7 +622,7 @@ namespace SolidWallCohesion
 
         internal static void ApplyShieldWallMeleeCurve(Agent agent, HumanAIComponent hac)
         {
-            if (agent == null || hac == null || !agent.IsActive() || !agent.IsHuman || agent.HasMount || agent.IsRangedCached)
+            if (agent == null || hac == null || !agent.IsActive() || !agent.IsHuman || agent.HasMount || (agent.IsRangedCached && !agent.HasThrownCached))
             {
                 return;
             }
@@ -713,7 +726,7 @@ namespace SolidWallCohesion
         {
             try
             {
-                if (__instance == null || !__instance.IsActive() || !__instance.IsHuman || __instance.HasMount || __instance.IsRangedCached)
+                if (__instance == null || !__instance.IsActive() || !__instance.IsHuman || __instance.HasMount || (__instance.IsRangedCached && !__instance.HasThrownCached))
                 {
                     return;
                 }
@@ -767,8 +780,9 @@ namespace SolidWallCohesion
                         form.QuerySystem.ClosestSignificantlyLargeEnemyFormationReadOnly != null &&
                         form.QuerySystem.ClosestSignificantlyLargeEnemyFormationReadOnly.Formation != null)
                     {
-                        float throwRange = SolidWallCohesionBehavior.GetCachedFormationThrowRange(form) + 4.0f;
-                        Vec2 enemyPos = form.QuerySystem.ClosestSignificantlyLargeEnemyFormationReadOnly.Formation.CachedAveragePosition;
+                        Formation ef = form.QuerySystem.ClosestSignificantlyLargeEnemyFormationReadOnly.Formation;
+                        float throwRange = SolidWallCohesionBehavior.GetCachedFormationThrowRange(form) + Math.Max(4.0f, ef.Depth * 0.5f + 4.0f);
+                        Vec2 enemyPos = ef.CachedAveragePosition;
                         if (__instance.Position.AsVec2.DistanceSquared(enemyPos) <= throwRange * throwRange)
                         {
                             releaseForThrow = true;
@@ -1129,7 +1143,20 @@ namespace SolidWallCohesion
 
         public override TextObject GetName(OrderController orderController)
         {
-            return new TextObject("{=!}Skirmish", null);
+            if (orderController == null)
+            {
+                return new TextObject("{=!}Skirmish", null);
+            }
+            OrderState st = GetActiveState(orderController);
+            if (st == OrderState.Active)
+            {
+                return new TextObject("{=!}Skirmish On", null);
+            }
+            if (st == OrderState.PartiallyActive)
+            {
+                return new TextObject("{=!}Skirmish (Mixed)", null);
+            }
+            return new TextObject("{=!}Skirmish Off", null);
         }
 
         public override bool IsTargeted()

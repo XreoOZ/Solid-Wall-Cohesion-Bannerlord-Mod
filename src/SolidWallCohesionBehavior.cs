@@ -61,7 +61,7 @@ namespace SolidWallCohesion
         private static int GlobalRoutMaxAllies { get { return Cfg != null ? Cfg.GlobalRoutMaxAllies : 15; } }
         private static int GlobalRoutRatio { get { return Cfg != null ? Cfg.GlobalRoutRatio : 4; } }
         private static float WidthMatchDepthFactor { get { return Cfg != null ? Cfg.WidthMatchDepthFactor : 0.40f; } }
-        private static float MinCombatSpacing { get { return Cfg != null ? Cfg.MinCombatSpacing : 2.5f; } }
+        private static float MinCombatSpacing { get { return Cfg != null ? Cfg.MinCombatSpacing : 1.5f; } }
 
         private static readonly FieldInfo MovementOrderField =
             typeof(Formation).GetField("_movementOrder", BindingFlags.Instance | BindingFlags.NonPublic);
@@ -1746,8 +1746,9 @@ namespace SolidWallCohesion
                                 formation.QuerySystem.ClosestSignificantlyLargeEnemyFormation != null &&
                                 formation.QuerySystem.ClosestSignificantlyLargeEnemyFormation.Formation != null)
                             {
-                                float throwRange = GetCachedFormationThrowRange(formation) + 4.0f;
-                                Vec2 closeEnemyPos = formation.QuerySystem.ClosestSignificantlyLargeEnemyFormation.Formation.CachedAveragePosition;
+                                Formation closeEnemy = formation.QuerySystem.ClosestSignificantlyLargeEnemyFormation.Formation;
+                                float throwRange = GetCachedFormationThrowRange(formation) + Math.Max(4.0f, closeEnemy.Depth * 0.5f + 4.0f);
+                                Vec2 closeEnemyPos = closeEnemy.CachedAveragePosition;
                                 if (agent.Position.AsVec2.DistanceSquared(closeEnemyPos) <= throwRange * throwRange)
                                 {
                                     EquipmentIndex thrownSlot = BehaviorSolidWallInfantry.FindThrownWeaponSlotWithAmmo(agent);
@@ -2689,7 +2690,7 @@ namespace SolidWallCohesion
                 return false;
             }
 
-            if (agent.Team == null || !agent.Team.IsValid || agent.HasMount || agent.IsRangedCached)
+            if (agent.Team == null || !agent.Team.IsValid || agent.HasMount || (agent.IsRangedCached && !agent.HasThrownCached))
             {
                 return false;
             }
@@ -2922,10 +2923,10 @@ namespace SolidWallCohesion
                             {
                                 continue;
                             }
-                            float d = myCenter.Distance(ef.CachedAveragePosition);
-                            if (d < closestEnemyDist)
+                            float edgeD = Math.Max(0f, myCenter.Distance(ef.CachedAveragePosition) - form.Depth * 0.5f - ef.Depth * 0.5f);
+                            if (edgeD < closestEnemyDist)
                             {
-                                closestEnemyDist = d;
+                                closestEnemyDist = edgeD;
                             }
                         }
                     }

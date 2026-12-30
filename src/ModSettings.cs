@@ -75,7 +75,7 @@ namespace SolidWallCohesion
         private int _globalRoutRatio = 4;
 
         private float _widthMatchDepthFactor = 0.40f;
-        private float _minCombatSpacing = 2.5f;
+        private float _minCombatSpacing = 1.5f;
         private float _shieldWallInfantryTriggerDist = 50.0f;
         private float _shieldWallRangedTriggerDist = 140.0f;
 
@@ -230,7 +230,7 @@ namespace SolidWallCohesion
             GlobalRoutRatio = 4;
 
             WidthMatchDepthFactor = 0.40f;
-            MinCombatSpacing = 2.5f;
+            MinCombatSpacing = 1.5f;
             ShieldWallInfantryTriggerDist = 50.0f;
             ShieldWallRangedTriggerDist = 140.0f;
 
