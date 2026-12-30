@@ -164,6 +164,32 @@ namespace SolidWallCohesion
         }
     }
 
+    internal static class AIInfantryChargeGuard
+    {
+        internal static bool ShouldBlockChargeBehavior(Formation form)
+        {
+            if (Mission.Current == null ||
+                Mission.Current.Mode != MissionMode.Battle ||
+                !Mission.Current.IsDeploymentFinished ||
+                !Mission.Current.IsFieldBattle)
+            {
+                return false;
+            }
+
+            var cfg = ModSettings.Instance;
+            if (cfg != null && (!cfg.EnableMod || !cfg.AIInfantryAdvanceInsteadOfCharge))
+            {
+                return false;
+            }
+
+            return form != null &&
+                   form.IsAIControlled &&
+                   form.CountOfUnits >= 10 &&
+                   form.QuerySystem != null &&
+                   form.QuerySystem.IsInfantryFormation;
+        }
+    }
+
     [HarmonyPatch(typeof(BehaviorCharge))]
     internal static class PreventInfantryBehaviorChargePatch
     {
@@ -173,26 +199,7 @@ namespace SolidWallCohesion
         {
             try
             {
-                if (Mission.Current == null ||
-                    Mission.Current.Mode != MissionMode.Battle ||
-                    !Mission.Current.IsDeploymentFinished ||
-                    !Mission.Current.IsFieldBattle)
-                {
-                    return true;
-                }
-
-                var cfg = ModSettings.Instance;
-                if (cfg != null && (!cfg.EnableMod || !cfg.AIInfantryAdvanceInsteadOfCharge))
-                {
-                    return true;
-                }
-
-                Formation form = __instance != null ? __instance.Formation : null;
-                if (form != null &&
-                    form.IsAIControlled &&
-                    form.CountOfUnits >= 10 &&
-                    form.QuerySystem != null &&
-                    form.QuerySystem.IsInfantryFormation)
+                if (__instance != null && AIInfantryChargeGuard.ShouldBlockChargeBehavior(__instance.Formation))
                 {
                     __result = 0f;
                     return false;
@@ -206,190 +213,63 @@ namespace SolidWallCohesion
         }
     }
 
-    [HarmonyPatch(typeof(BehaviorCharge), "GetAiWeight")]
-    internal static class DisableAIInfantryChargeBehaviorPatch
+    [HarmonyPatch(typeof(BehaviorTacticalCharge))]
+    internal static class PreventInfantryTacticalChargePatch
     {
-        [HarmonyPostfix]
-        private static void GetAiWeightPostfix(BehaviorCharge __instance, ref float __result)
+        [HarmonyPrefix]
+        [HarmonyPatch("GetAiWeight")]
+        private static bool GetAiWeightPrefix(BehaviorTacticalCharge __instance, ref float __result)
         {
             try
             {
-                if (Mission.Current == null ||
-                    Mission.Current.Mode != MissionMode.Battle ||
-                    !Mission.Current.IsDeploymentFinished ||
-                    !Mission.Current.IsFieldBattle)
-                {
-                    return;
-                }
-
-                var cfg = ModSettings.Instance;
-                if (cfg != null && (!cfg.EnableMod || !cfg.AIInfantryAdvanceInsteadOfCharge))
-                {
-                    return;
-                }
-
-                Formation f = __instance != null ? __instance.Formation : null;
-                if (f != null &&
-                    f.IsAIControlled &&
-                    f.CountOfUnits >= 10 &&
-                    f.QuerySystem != null &&
-                    f.QuerySystem.IsInfantryFormation)
+                if (__instance != null && AIInfantryChargeGuard.ShouldBlockChargeBehavior(__instance.Formation))
                 {
                     __result = 0f;
+                    return false;
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                SubModule.Log("BehaviorTacticalCharge.GetAiWeight error: " + ex);
             }
+            return true;
         }
     }
 
-    internal static class ProjectileHoldHelper
+    [HarmonyPatch(typeof(BehaviorAdvance))]
+    internal static class PreventBehaviorAdvanceInternalChargePatch
     {
-        internal static readonly HashSet<Formation> HoldingForProjectiles = new HashSet<Formation>();
+        private static readonly FieldInfo CurrentOrderField =
+            typeof(BehaviorComponent).GetField("_currentOrder", BindingFlags.Instance | BindingFlags.NonPublic);
 
-        internal static bool ShouldHoldForProjectiles(Formation formation)
+        [HarmonyPostfix]
+        [HarmonyPatch("CalculateCurrentOrder")]
+        private static void CalculateCurrentOrderPostfix(BehaviorAdvance __instance)
         {
-            if (formation == null || formation.Team == null || formation.QuerySystem == null || Mission.Current == null)
+            try
             {
-                return false;
-            }
-
-            Vec2 myPos = formation.QuerySystem.AverageAllyPosition;
-            float closestEnemyDist = GetClosestEnemyFormationDistance(formation.Team.Side, myPos);
-            if (closestEnemyDist <= 12.0f || closestEnemyDist > 150.0f)
-            {
-                return false;
-            }
-
-            // 1. Cek proyektil lempar (javelin / throwing axe) di formasi infanteri ini sendiri (jarak 12m - 48m)
-            // Wajib STAY sampai habis (< 5% yang tersisa)!
-            if (closestEnemyDist <= 48.0f && HasSignificantThrownAmmo(formation))
-            {
-                return true;
-            }
-
-            // 2. Cek panah / bolt di formasi Archer / Horse Archer tim ini (jarak 30m - 145m)
-            if (closestEnemyDist > 30.0f && closestEnemyDist <= 145.0f && TeamHasSignificantRangedAmmo(formation.Team))
-            {
-                return true;
-            }
-
-            return false;
-        }
-
-        private static float GetClosestEnemyFormationDistance(BattleSideEnum mySide, Vec2 myPos)
-        {
-            float bestDistSq = float.MaxValue;
-            var teams = Mission.Current.Teams;
-            if (teams == null)
-            {
-                return float.MaxValue;
-            }
-
-            for (int t = 0; t < teams.Count; t++)
-            {
-                Team other = teams[t];
-                if (other == null || !other.IsValid || other.Side == mySide)
+                if (__instance == null || CurrentOrderField == null)
                 {
-                    continue;
+                    return;
                 }
 
-                var forms = other.FormationsIncludingEmpty;
-                if (forms == null)
+                if (!AIInfantryChargeGuard.ShouldBlockChargeBehavior(__instance.Formation))
                 {
-                    continue;
+                    return;
                 }
 
-                for (int f = 0; f < forms.Count; f++)
+                MovementOrder cur = __instance.CurrentOrder;
+                if (cur.OrderEnum == MovementOrder.MovementOrderEnum.Charge ||
+                    cur.OrderEnum == MovementOrder.MovementOrderEnum.ChargeToTarget)
                 {
-                    Formation ef = forms[f];
-                    if (ef != null && ef.CountOfUnits > 0 && ef.QuerySystem != null)
-                    {
-                        float dSq = myPos.DistanceSquared(ef.QuerySystem.AverageAllyPosition);
-                        if (dSq < bestDistSq)
-                        {
-                            bestDistSq = dSq;
-                        }
-                    }
+                    // Prevent BehaviorAdvance from secretly switching to chaotic Charge at close range
+                    CurrentOrderField.SetValue(__instance, MovementOrder.MovementOrderAdvance);
                 }
             }
-
-            return bestDistSq < float.MaxValue ? (float)Math.Sqrt(bestDistSq) : float.MaxValue;
-        }
-
-        private static bool HasSignificantThrownAmmo(Formation formation)
-        {
-            var units = formation.UnitsWithoutLooseDetachedOnes;
-            if (units == null || units.Count == 0)
+            catch (Exception ex)
             {
-                return false;
+                SubModule.Log("BehaviorAdvance.CalculateCurrentOrder error: " + ex);
             }
-
-            int totalSampled = 0;
-            int withThrown = 0;
-            int step = Math.Max(1, units.Count / 20);
-            for (int i = 0; i < units.Count; i += step)
-            {
-                Agent a = units[i] as Agent;
-                if (a != null && a.IsActive() && a.IsHuman && a.Equipment != null)
-                {
-                    totalSampled++;
-                    if (a.Equipment.ContainsThrownWeapon())
-                    {
-                        withThrown++;
-                    }
-                }
-            }
-
-            return totalSampled > 0 && (withThrown * 100 >= totalSampled * 5);
-        }
-
-        private static bool TeamHasSignificantRangedAmmo(Team team)
-        {
-            var forms = team.FormationsIncludingEmpty;
-            if (forms == null)
-            {
-                return false;
-            }
-
-            int totalRangedSampled = 0;
-            int withAmmo = 0;
-            for (int f = 0; f < forms.Count; f++)
-            {
-                Formation rf = forms[f];
-                if (rf == null || rf.CountOfUnits < 5 || rf.QuerySystem == null)
-                {
-                    continue;
-                }
-
-                if (!rf.QuerySystem.IsRangedFormation && !rf.QuerySystem.IsRangedCavalryFormation)
-                {
-                    continue;
-                }
-
-                var units = rf.UnitsWithoutLooseDetachedOnes;
-                if (units == null || units.Count == 0)
-                {
-                    continue;
-                }
-
-                int step = Math.Max(1, units.Count / 15);
-                for (int i = 0; i < units.Count; i += step)
-                {
-                    Agent a = units[i] as Agent;
-                    if (a != null && a.IsActive() && a.IsHuman && a.Equipment != null)
-                    {
-                        totalRangedSampled++;
-                        if (a.Equipment.ContainsNonConsumableRangedWeaponWithAmmo())
-                        {
-                            withAmmo++;
-                        }
-                    }
-                }
-            }
-
-            return totalRangedSampled > 0 && (withAmmo * 100 >= totalRangedSampled * 15);
         }
     }
 
@@ -397,8 +277,6 @@ namespace SolidWallCohesion
     internal static class OrderOfBattleNumericInputPatch
     {
         private static bool _isInternalTextUpdate;
-        private static readonly FieldInfo BelongedItemField =
-            typeof(OrderOfBattleFormationClassVM).GetField("BelongedFormationItem", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
 
         [HarmonyPrefix]
         [HarmonyPatch("UpdateTroopCountText")]
@@ -428,7 +306,6 @@ namespace SolidWallCohesion
                 return;
             }
 
-            // Parse leading integer typed by user (e.g. "60" or "60 / 299" -> 60)
             string trimmed = __0.Trim();
             int slashIdx = trimmed.IndexOf('/');
             if (slashIdx >= 0)
