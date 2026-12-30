@@ -456,6 +456,20 @@ namespace SolidWallCohesion
                     return;
                 }
 
+                // Check live Wall Discipline status (v3.5 Anti-Charge Wall Superiority)
+                bool antiChargeOn = cfg == null || cfg.EnableAntiChargeWall;
+                byte wallStatus = antiChargeOn ? SolidWallCohesionBehavior.GetAgentWallStatus(agent.Index) : SolidWallCohesionBehavior.WallStatusNeutral;
+
+                if (wallStatus == SolidWallCohesionBehavior.WallStatusRecklessCharger)
+                {
+                    // Reckless Charger Disorder Penalty: sprinting in an unorganized mob leaves defensive openings!
+                    agentDrivenProperties.AiDefendWithShieldDecisionChanceValue *= 0.72f;
+                    agentDrivenProperties.AiAttackingShieldDefenseChance *= 0.75f;
+                    agentDrivenProperties.AiParryDecisionChangeValue *= 0.75f;
+                    agentDrivenProperties.AIAttackOnParryChance *= 0.75f;
+                    return;
+                }
+
                 // Counter RBM's overly passive 0.15 attack / 1.00 shield-turtle stats so Rank 1/2/3 infantry actively strike!
                 if (agentDrivenProperties.AIAttackOnDecideChance < 0.72f)
                 {
@@ -465,9 +479,11 @@ namespace SolidWallCohesion
                 {
                     agentDrivenProperties.AIDecideOnAttackChance = 0.78f;
                 }
-                if (agentDrivenProperties.AIAttackOnParryChance < 0.65f)
+                float minParryRiposte = (wallStatus == SolidWallCohesionBehavior.WallStatusBracedShieldWall ||
+                                         wallStatus == SolidWallCohesionBehavior.WallStatusDisciplinedLine) ? 0.78f : 0.65f;
+                if (agentDrivenProperties.AIAttackOnParryChance < minParryRiposte)
                 {
-                    agentDrivenProperties.AIAttackOnParryChance = 0.65f;
+                    agentDrivenProperties.AIAttackOnParryChance = minParryRiposte;
                 }
                 if (agentDrivenProperties.AiDefendWithShieldDecisionChanceValue > 0.65f)
                 {
@@ -655,6 +671,193 @@ namespace SolidWallCohesion
             catch
             {
             }
+        }
+    }
+
+    // =========================================================================
+    // 3B. ANTI-CHARGE WALL SUPERIORITY (v3.5 - RUNS AFTER VANILLA & RBM DAMAGE!)
+    //     Reckless frontal Charge (F1+F3) slamming into a braced wall suffers
+    //     mitigated hits, recoil, deadly counter-strikes, knockback & morale shock.
+    //     Genuine side/rear flanks bypass the frontal brace cleanly!
+    // =========================================================================
+    [HarmonyPatch(typeof(Mission), "RegisterBlow")]
+    internal static class AntiChargeWallCombatPatch
+    {
+        private static readonly object RngLock = new object();
+        private static readonly Random Rng = new Random();
+
+        [HarmonyPrefix]
+        [HarmonyPriority(Priority.Low)]
+        private static void Prefix(
+            Mission __instance,
+            Agent attacker,
+            Agent victim,
+            ref Blow b,
+            ref AttackCollisionData collisionData,
+            ref CombatLogData combatLogData)
+        {
+            try
+            {
+                if (__instance == null || !__instance.IsFieldBattle || !__instance.IsDeploymentFinished)
+                {
+                    return;
+                }
+
+                ModSettings cfg = ModSettings.Instance;
+                if (cfg != null && (!cfg.EnableMod || !cfg.EnableAntiChargeWall))
+                {
+                    return;
+                }
+
+                // Infantry melee blows only (never touches ranged arrows, javelins, fall damage, or cavalry)
+                if (attacker == null || victim == null || attacker == victim ||
+                    !attacker.IsHuman || !victim.IsHuman ||
+                    attacker.HasMount || victim.HasMount ||
+                    attacker.Team == null || victim.Team == null ||
+                    attacker.Team.Side == victim.Team.Side ||
+                    b.IsFallDamage || b.WeaponRecord.IsMissile || b.WeaponRecord.IsRanged)
+                {
+                    return;
+                }
+
+                byte atkStatus = SolidWallCohesionBehavior.GetAgentWallStatus(attacker.Index);
+                byte vicStatus = SolidWallCohesionBehavior.GetAgentWallStatus(victim.Index);
+
+                bool atkIsCharger = atkStatus == SolidWallCohesionBehavior.WallStatusRecklessCharger;
+                bool vicIsCharger = vicStatus == SolidWallCohesionBehavior.WallStatusRecklessCharger;
+                bool atkIsWall = atkStatus == SolidWallCohesionBehavior.WallStatusBracedShieldWall ||
+                                 atkStatus == SolidWallCohesionBehavior.WallStatusDisciplinedLine;
+                bool vicIsWall = vicStatus == SolidWallCohesionBehavior.WallStatusBracedShieldWall ||
+                                 vicStatus == SolidWallCohesionBehavior.WallStatusDisciplinedLine;
+
+                // CASE A: Reckless Charger attacking a Disciplined Wall
+                if (atkIsCharger && vicIsWall)
+                {
+                    // Check frontal arc! Side/rear flanks (dot < 0.20) BYPASS the frontal wall brace!
+                    if (!IsFrontalAttackAgainstWall(attacker, victim))
+                    {
+                        return;
+                    }
+
+                    // If blocked by the braced wall's shield -> strong weapon bounce/recoil on charger!
+                    if (collisionData.AttackBlockedWithShield)
+                    {
+                        if (b.AttackerStunPeriod < 0.35f)
+                        {
+                            b.AttackerStunPeriod = 0.35f;
+                        }
+                        return;
+                    }
+
+                    if (b.InflictedDamage > 0)
+                    {
+                        int redPct = cfg != null ? cfg.WallFrontalDamageReduction : 35;
+                        if (vicStatus == SolidWallCohesionBehavior.WallStatusBracedShieldWall)
+                        {
+                            redPct += 7; // Extra interlocked shield brace bonus
+                        }
+                        if (redPct > 72) redPct = 72;
+                        if (redPct < 0) redPct = 0;
+
+                        float mult = (100.0f - redPct) / 100.0f;
+                        int newDmg = (int)Math.Round(b.InflictedDamage * mult);
+                        if (newDmg < 1) newDmg = 1;
+
+                        b.InflictedDamage = newDmg;
+                        combatLogData.InflictedDamage = newDmg;
+
+                        // Glancing hits off a braced wall do not interrupt the defender's own thrust!
+                        if (newDmg <= 14)
+                        {
+                            b.BlowFlag |= BlowFlags.ShrugOff;
+                            if (b.AttackerStunPeriod < 0.22f)
+                            {
+                                b.AttackerStunPeriod = 0.22f;
+                            }
+                        }
+                    }
+                    return;
+                }
+
+                // CASE B: Disciplined Wall striking a Reckless Charger rushing onto their blades/spears
+                if (atkIsWall && vicIsCharger && !collisionData.AttackBlockedWithShield && b.InflictedDamage > 0)
+                {
+                    // Wall soldier must be facing the incoming charger frontally
+                    if (!IsFrontalAttackAgainstWall(victim, attacker))
+                    {
+                        return;
+                    }
+
+                    bool isPolearm = b.WeaponRecord.WeaponClass == WeaponClass.OneHandedPolearm ||
+                                     b.WeaponRecord.WeaponClass == WeaponClass.TwoHandedPolearm ||
+                                     b.WeaponRecord.WeaponClass == WeaponClass.LowGripPolearm;
+
+                    int bonusPct = cfg != null ? cfg.WallCounterDamageBonus : 35;
+                    if (isPolearm)
+                    {
+                        bonusPct += 10; // Spears/pikes shred reckless frontal charges!
+                    }
+                    if (bonusPct < 0) bonusPct = 0;
+
+                    float mult = (100.0f + bonusPct) / 100.0f;
+                    int newDmg = (int)Math.Round(b.InflictedDamage * mult);
+                    if (newDmg < b.InflictedDamage) newDmg = b.InflictedDamage;
+
+                    b.InflictedDamage = newDmg;
+                    combatLogData.InflictedDamage = newDmg;
+
+                    // Physical Knockback & Stagger stops reckless chargers from shoving through the shield wall!
+                    int kbChance = cfg != null ? cfg.WallKnockbackChance : 50;
+                    if (isPolearm)
+                    {
+                        kbChance += 15;
+                    }
+                    if (kbChance > 100) kbChance = 100;
+
+                    if (newDmg >= 12 && kbChance > 0)
+                    {
+                        int roll;
+                        lock (RngLock)
+                        {
+                            roll = Rng.Next(100);
+                        }
+                        if (roll < kbChance)
+                        {
+                            b.BlowFlag |= BlowFlags.KnockBack;
+                            if (b.DefenderStunPeriod < 0.35f)
+                            {
+                                b.DefenderStunPeriod = 0.35f;
+                            }
+                        }
+                    }
+
+                    // Counter-strike morale shock on reckless chargers getting hammered by a disciplined wall
+                    if (victim.CommonAIComponent != null && !victim.IsMainAgent && newDmg >= 10)
+                    {
+                        victim.CommonAIComponent.Morale = Math.Max(0f, victim.CommonAIComponent.Morale - 3.5f);
+                    }
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private static bool IsFrontalAttackAgainstWall(Agent opponent, Agent wallAgent)
+        {
+            Vec2 toOpponent = opponent.Position.AsVec2 - wallAgent.Position.AsVec2;
+            if (toOpponent.LengthSquared < 0.001f)
+            {
+                return true;
+            }
+            toOpponent.Normalize();
+
+            Vec2 wallFacing = wallAgent.Formation != null && wallAgent.Formation.Direction.LengthSquared > 0.01f
+                ? wallAgent.Formation.Direction.Normalized()
+                : wallAgent.LookDirection.AsVec2.Normalized();
+
+            // >= 0.20f corresponds to ~ +/- 78 degree frontal arc; genuine flanks/rear (< 0.20) bypass wall brace!
+            return Vec2.DotProduct(wallFacing, toOpponent) >= 0.20f;
         }
     }
 

@@ -35,6 +35,13 @@ namespace SolidWallCohesion
         private static bool PreferLongestMeleeWeapon { get { return Cfg == null || Cfg.PreferLongestMeleeWeapon; } }
         private static bool AggressiveShieldWallCombat { get { return Cfg == null || Cfg.AggressiveShieldWallCombat; } }
         private static bool EnableBattleWarcries { get { return Cfg == null || Cfg.EnableBattleWarcries; } }
+        private static bool EnableAntiChargeWall { get { return Cfg == null || Cfg.EnableAntiChargeWall; } }
+        private static float ChargeExhaustionMoraleShock { get { return Cfg != null ? Cfg.ChargeExhaustionMoraleShock : 3.0f; } }
+
+        internal const byte WallStatusNeutral = 0;
+        internal const byte WallStatusDisciplinedLine = 1;
+        internal const byte WallStatusBracedShieldWall = 2;
+        internal const byte WallStatusRecklessCharger = 3;
 
         private static float CloseCohesionRadius { get { return Cfg != null ? Cfg.CloseCohesionRadius : 3.0f; } }
         private static float SupportRadius { get { return Cfg != null ? Cfg.SupportRadius : 10.0f; } }
@@ -62,6 +69,8 @@ namespace SolidWallCohesion
             new ConcurrentDictionary<int, byte>();
         private static readonly ConcurrentDictionary<Formation, float> LastFormationMeleeContactTime =
             new ConcurrentDictionary<Formation, float>();
+        private static readonly ConcurrentDictionary<int, byte> AgentWallStatus =
+            new ConcurrentDictionary<int, byte>();
 
         private float _postDeployTimer;
         private float _playerEngageTimer;
@@ -78,6 +87,10 @@ namespace SolidWallCohesion
         private float _enemyAvgMorale = 100f;
         private int _allyWaveringCount;
         private int _enemyWaveringCount;
+        private int _allyWallCount;
+        private int _allyChargingIntoWallCount;
+        private int _enemyWallCount;
+        private int _enemyChargingIntoWallCount;
 
         private readonly MBList<Agent> _nearbyBuffer = new MBList<Agent>();
         private readonly Dictionary<Formation, Agent> _formationAnchors = new Dictionary<Formation, Agent>();
@@ -131,6 +144,28 @@ namespace SolidWallCohesion
             }
             float t;
             return LastFormationMeleeContactTime.TryGetValue(form, out t) ? t : -999f;
+        }
+
+        internal static byte GetAgentWallStatus(int agentIndex)
+        {
+            byte status;
+            return AgentWallStatus.TryGetValue(agentIndex, out status) ? status : WallStatusNeutral;
+        }
+
+        internal static bool IsFormationCharging(Formation form)
+        {
+            if (form == null || MovementOrderField == null)
+            {
+                return false;
+            }
+            object val = MovementOrderField.GetValue(form);
+            if (!(val is MovementOrder))
+            {
+                return false;
+            }
+            MovementOrder.MovementOrderEnum ord = ((MovementOrder)val).OrderEnum;
+            return ord == MovementOrder.MovementOrderEnum.Charge ||
+                   ord == MovementOrder.MovementOrderEnum.ChargeToTarget;
         }
 
         public override void AfterStart()
@@ -349,6 +384,7 @@ namespace SolidWallCohesion
                 _lastAgentWarcryTime.Remove(affectedAgent.Index);
                 byte ignored;
                 AgentsInShieldWallMelee.TryRemove(affectedAgent.Index, out ignored);
+                AgentWallStatus.TryRemove(affectedAgent.Index, out ignored);
             }
         }
 
@@ -375,6 +411,11 @@ namespace SolidWallCohesion
             UnderMissileFireUntil.Clear();
             AgentsInShieldWallMelee.Clear();
             LastFormationMeleeContactTime.Clear();
+            AgentWallStatus.Clear();
+            _allyWallCount = 0;
+            _allyChargingIntoWallCount = 0;
+            _enemyWallCount = 0;
+            _enemyChargingIntoWallCount = 0;
         }
 
         public override void OnMissionTick(float dt)
@@ -953,9 +994,13 @@ namespace SolidWallCohesion
             float allySum = 0f;
             int allyTotal = 0;
             int allyWavering = 0;
+            int allyWall = 0;
+            int allyChargeWarn = 0;
             float enemySum = 0f;
             int enemyTotal = 0;
             int enemyWavering = 0;
+            int enemyWall = 0;
+            int enemyChargeWarn = 0;
 
             for (int i = 0; i < agents.Count; i++)
             {
@@ -985,10 +1030,89 @@ namespace SolidWallCohesion
                 float effectiveMaxDrift = Math.Max(MaxRegimentDrift, formation.Width * 0.65f + 10.0f);
                 bool farFromRegiment = hasValidAnchor && distToRegiment > effectiveMaxDrift && formation.CountOfUnits > 5;
 
-                // Solid Wall Morale Bonus (ZERO isolation penalty -> prevents bait-desertion cheese)
+                MovementOrder.MovementOrderEnum curOrderEnum = GetMovementOrderEnum(formation);
+                bool isChargingOrder = curOrderEnum == MovementOrder.MovementOrderEnum.Charge ||
+                                       curOrderEnum == MovementOrder.MovementOrderEnum.ChargeToTarget;
+                bool isRetreatingOrder = curOrderEnum == MovementOrder.MovementOrderEnum.FallBack ||
+                                         curOrderEnum == MovementOrder.MovementOrderEnum.Retreat;
+
+                // Classify agent's live Wall Discipline status for v3.5 Anti-Charge Wall Superiority
+                byte wallStatus = WallStatusNeutral;
+                if (isField && EnableAntiChargeWall)
+                {
+                    if (isChargingOrder)
+                    {
+                        wallStatus = WallStatusRecklessCharger;
+                    }
+                    else if (!isRetreatingOrder &&
+                             !isLooseOrScatter &&
+                             !farFromRegiment &&
+                             formation.CountOfUnits >= 10 &&
+                             closeAllies >= 2 &&
+                             supportAllies >= 5)
+                    {
+                        ArrangementOrder.ArrangementOrderEnum arrEnum = formation.ArrangementOrder.OrderEnum;
+                        if (arrEnum == ArrangementOrder.ArrangementOrderEnum.ShieldWall ||
+                            arrEnum == ArrangementOrder.ArrangementOrderEnum.Square ||
+                            arrEnum == ArrangementOrder.ArrangementOrderEnum.Circle)
+                        {
+                            wallStatus = WallStatusBracedShieldWall;
+                        }
+                        else if (arrEnum == ArrangementOrder.ArrangementOrderEnum.Line)
+                        {
+                            wallStatus = WallStatusDisciplinedLine;
+                        }
+                    }
+                }
+                byte prevWallStatus;
+                bool hadPrevStatus = AgentWallStatus.TryGetValue(agent.Index, out prevWallStatus);
+                AgentWallStatus[agent.Index] = wallStatus;
+                if (hadPrevStatus && prevWallStatus != wallStatus)
+                {
+                    agent.UpdateAgentProperties();
+                }
+
+                bool isPlayerSide = agent.Team != null && (agent.Team.IsPlayerTeam || agent.Team.IsPlayerAlly);
+                if (wallStatus == WallStatusBracedShieldWall || wallStatus == WallStatusDisciplinedLine)
+                {
+                    if (isPlayerSide) allyWall++;
+                    else enemyWall++;
+                }
+
+                // Charge Exhaustion & Morale Shock: reckless Chargers grinding frontally against an unbroken disciplined wall lose morale!
+                if (isField && EnableAntiChargeWall && wallStatus == WallStatusRecklessCharger && ai != null && ChargeExhaustionMoraleShock > 0.01f)
+                {
+                    int nearbyEnemyWallDefenders = CountNearbyEnemyWallDefenders(agent, 5.5f);
+                    if (nearbyEnemyWallDefenders >= 4)
+                    {
+                        if (isPlayerSide) allyChargeWarn++;
+                        else enemyChargeWarn++;
+
+                        float shock = ChargeExhaustionMoraleShock;
+                        if (closeAllies <= 1)
+                        {
+                            // Overextended charger surrounded by a wall cracks even faster!
+                            shock *= 1.45f;
+                        }
+                        ai.Morale = Math.Max(0f, ai.Morale - shock);
+                        if (ai.Morale <= 0f)
+                        {
+                            if (ai.CanPanic())
+                            {
+                                ai.Panic();
+                            }
+                            else
+                            {
+                                ai.Retreat(false);
+                            }
+                        }
+                    }
+                }
+
+                // Solid Wall Morale Bonus (only for non-charging cohesive soldiers!)
                 if (ai != null)
                 {
-                    if (!farFromRegiment && supportAllies >= 5 && (isLooseOrScatter || closeAllies >= 1))
+                    if (!isChargingOrder && !farFromRegiment && supportAllies >= 5 && (isLooseOrScatter || closeAllies >= 1))
                     {
                         float maxBoostedMorale = Math.Max(ai.InitialMorale * 1.25f, 100f);
                         if (ai.Morale < maxBoostedMorale)
@@ -997,7 +1121,6 @@ namespace SolidWallCohesion
                         }
                     }
 
-                    bool isPlayerSide = agent.Team != null && (agent.Team.IsPlayerTeam || agent.Team.IsPlayerAlly);
                     if (isPlayerSide)
                     {
                         allySum += ai.Morale;
@@ -1109,8 +1232,54 @@ namespace SolidWallCohesion
 
             _allyAvgMorale = allyTotal > 0 ? (allySum / allyTotal) : 0f;
             _allyWaveringCount = allyWavering;
+            _allyWallCount = allyWall;
+            _allyChargingIntoWallCount = allyChargeWarn;
             _enemyAvgMorale = enemyTotal > 0 ? (enemySum / enemyTotal) : 0f;
             _enemyWaveringCount = enemyWavering;
+            _enemyWallCount = enemyWall;
+            _enemyChargingIntoWallCount = enemyChargeWarn;
+        }
+
+        private int CountNearbyEnemyWallDefenders(Agent charger, float radius)
+        {
+            if (charger == null || charger.Team == null)
+            {
+                return 0;
+            }
+
+            Vec2 pos = charger.Position.AsVec2;
+            _nearbyBuffer.Clear();
+            Mission.GetNearbyEnemyAgents(pos, radius, charger.Team, _nearbyBuffer);
+
+            int count = 0;
+            for (int i = 0; i < _nearbyBuffer.Count; i++)
+            {
+                Agent enemy = _nearbyBuffer[i];
+                if (enemy == null || !enemy.IsActive() || !enemy.IsHuman || enemy.HasMount)
+                {
+                    continue;
+                }
+
+                byte st = GetAgentWallStatus(enemy.Index);
+                if (st == WallStatusBracedShieldWall || st == WallStatusDisciplinedLine)
+                {
+                    // Check if charger is in front of this defender's wall (flankers from rear do NOT suffer frontal wall shock!)
+                    Vec2 wallDir = enemy.Formation != null && enemy.Formation.Direction.LengthSquared > 0.01f
+                        ? enemy.Formation.Direction.Normalized()
+                        : enemy.LookDirection.AsVec2.Normalized();
+                    Vec2 toCharger = pos - enemy.Position.AsVec2;
+                    if (toCharger.LengthSquared > 0.01f)
+                    {
+                        toCharger.Normalize();
+                        if (Vec2.DotProduct(wallDir, toCharger) >= 0.15f)
+                        {
+                            count++;
+                        }
+                    }
+                }
+            }
+
+            return count;
         }
 
         private void ComputeFormationMainClusters()
@@ -1697,8 +1866,30 @@ namespace SolidWallCohesion
                 float enemyNorm = Math.Max(0f, Math.Min(1f, _enemyAvgMorale / 100f));
                 Imgui.Text(string.Format("Allies: {0:F0}% | Wavering: {1}", _allyAvgMorale, _allyWaveringCount));
                 Imgui.ProgressBar(allyNorm);
+                if (EnableAntiChargeWall)
+                {
+                    if (_allyChargingIntoWallCount > 0)
+                    {
+                        Imgui.Text(string.Format("  [!] CHARGING WALL: {0} bogged down", _allyChargingIntoWallCount));
+                    }
+                    else if (_allyWallCount >= 10)
+                    {
+                        Imgui.Text(string.Format("  [WALL BRACED: {0} men]", _allyWallCount));
+                    }
+                }
                 Imgui.Text(string.Format("Enemies: {0:F0}% | Wavering: {1}", _enemyAvgMorale, _enemyWaveringCount));
                 Imgui.ProgressBar(enemyNorm);
+                if (EnableAntiChargeWall)
+                {
+                    if (_enemyChargingIntoWallCount > 0)
+                    {
+                        Imgui.Text(string.Format("  [!] CHARGING WALL: {0} bogged down", _enemyChargingIntoWallCount));
+                    }
+                    else if (_enemyWallCount >= 10)
+                    {
+                        Imgui.Text(string.Format("  [WALL BRACED: {0} men]", _enemyWallCount));
+                    }
+                }
                 Imgui.End();
                 Imgui.EndMainThreadScope();
             }

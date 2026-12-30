@@ -71,6 +71,7 @@ namespace SolidWallCohesion
         private static bool EnableCombatSpacing { get { return Cfg == null || Cfg.EnableCombatSpacing; } }
         private static float ShieldWallInfantryTriggerDist { get { return Cfg != null ? Cfg.ShieldWallInfantryTriggerDist : 50.0f; } }
         private static float ShieldWallRangedTriggerDist { get { return Cfg != null ? Cfg.ShieldWallRangedTriggerDist : 140.0f; } }
+        private static bool EnableAntiWrapWidthBrace { get { return Cfg == null || Cfg.EnableAntiWrapWidthBrace; } }
 
         public override TextObject GetBehaviorString()
         {
@@ -178,13 +179,13 @@ namespace SolidWallCohesion
                 }
             }
 
-            // Enforce minimum 2 ranks deep on AI infantry (never stretch into a 1-rank paper-thin line!)
-            EnforceMinimumTwoRanks(Formation, Mission.Current.CurrentTime);
+            // Enforce minimum 2 ranks deep on AI infantry + Anti-Wrap Width Brace against reckless charging mobs!
+            EnforceMinimumTwoRanksAndAntiWrap(Formation, Mission.Current.CurrentTime);
         }
 
         private float _lastRankFixTime;
 
-        private void EnforceMinimumTwoRanks(Formation form, float now)
+        private void EnforceMinimumTwoRanksAndAntiWrap(Formation form, float now)
         {
             if (form == null || !form.IsAIControlled || form.CountOfUnits < 10 || (now - _lastRankFixTime) < 2.5f)
             {
@@ -205,6 +206,31 @@ namespace SolidWallCohesion
             {
                 form.SetFormOrder(FormOrder.FormOrderCustom(maxTwoRankWidth), true);
                 _lastRankFixTime = now;
+                return;
+            }
+
+            // Anti-Wrap Width Brace: if an enemy infantry mob is recklessly Charging toward us within 45m,
+            // smoothly widen our wall (always staying >= 2 ranks deep!) so they cannot wrap around both flanks!
+            if (EnableAntiWrapWidthBrace)
+            {
+                Formation enemy = FindPrimaryEnemyFormation(form);
+                if (enemy != null &&
+                    enemy.CountOfUnits >= 10 &&
+                    enemy.QuerySystem != null &&
+                    enemy.QuerySystem.IsInfantryFormation &&
+                    SolidWallCohesionBehavior.IsFormationCharging(enemy))
+                {
+                    float distSq = form.CachedAveragePosition.DistanceSquared(enemy.CachedAveragePosition);
+                    if (distSq <= 45.0f * 45.0f)
+                    {
+                        float desiredWidth = Clamp(enemy.Width * 0.95f, form.MinimumWidth, maxTwoRankWidth);
+                        if (desiredWidth > form.Width + 3.0f)
+                        {
+                            form.SetFormOrder(FormOrder.FormOrderCustom(desiredWidth), true);
+                            _lastRankFixTime = now;
+                        }
+                    }
+                }
             }
         }
 

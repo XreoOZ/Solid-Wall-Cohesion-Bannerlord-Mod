@@ -41,6 +41,14 @@ namespace SolidWallCohesion
         private bool _aggressiveShieldWallCombat = true;
         private bool _enableBattleWarcries = true;
 
+        // 5. Anti-Charge Wall Superiority (v3.5)
+        private bool _enableAntiChargeWall = true;
+        private int _wallFrontalDamageReduction = 35;
+        private int _wallCounterDamageBonus = 35;
+        private int _wallKnockbackChance = 50;
+        private float _chargeExhaustionMoraleShock = 3.0f;
+        private bool _enableAntiWrapWidthBrace = true;
+
         private float _closeCohesionRadius = 3.0f;
         private float _supportRadius = 10.0f;
         private float _maxRegimentDrift = 18.0f;
@@ -280,6 +288,54 @@ namespace SolidWallCohesion
         {
             get { return _shieldWallRangedTriggerDist; }
             set { if (_shieldWallRangedTriggerDist != value) { _shieldWallRangedTriggerDist = value; OnPropertyChanged(); } }
+        }
+
+        [SettingPropertyBool("Enable Anti-Charge Wall Superiority", HintText = "Punishes reckless frontal Charge (F1+F3) slamming into a disciplined infantry wall with frontal brace mitigation, counter-strike bonus, knockback, and charge exhaustion morale shock. Flanking sides/rear bypasses the frontal brace!", Order = 0, RequireRestart = false)]
+        [SettingPropertyGroup("5. Anti-Charge Wall Realism", GroupOrder = 4)]
+        public bool EnableAntiChargeWall
+        {
+            get { return _enableAntiChargeWall; }
+            set { if (_enableAntiChargeWall != value) { _enableAntiChargeWall = value; OnPropertyChanged(); } }
+        }
+
+        [SettingPropertyInteger("Wall Frontal Brace Mitigation (%)", 0, 65, "0'%'", HintText = "Melee damage reduced when a reckless Charger hits a braced disciplined wall from the front (+7% extra in Shield Wall/Square/Circle).", Order = 1, RequireRestart = false)]
+        [SettingPropertyGroup("5. Anti-Charge Wall Realism", GroupOrder = 4)]
+        public int WallFrontalDamageReduction
+        {
+            get { return _wallFrontalDamageReduction; }
+            set { if (_wallFrontalDamageReduction != value) { _wallFrontalDamageReduction = value; OnPropertyChanged(); } }
+        }
+
+        [SettingPropertyInteger("Wall Counter-Strike Bonus (%)", 0, 75, "0'%'", HintText = "Extra melee damage dealt by a disciplined wall soldier striking a reckless Charger (+10% extra with spears/polearms).", Order = 2, RequireRestart = false)]
+        [SettingPropertyGroup("5. Anti-Charge Wall Realism", GroupOrder = 4)]
+        public int WallCounterDamageBonus
+        {
+            get { return _wallCounterDamageBonus; }
+            set { if (_wallCounterDamageBonus != value) { _wallCounterDamageBonus = value; OnPropertyChanged(); } }
+        }
+
+        [SettingPropertyInteger("Wall Anti-Charge Knockback (%)", 0, 100, "0'%'", HintText = "Chance a solid strike from a disciplined wall physically knocks back a reckless Charger (+15% with spears/polearms).", Order = 3, RequireRestart = false)]
+        [SettingPropertyGroup("5. Anti-Charge Wall Realism", GroupOrder = 4)]
+        public int WallKnockbackChance
+        {
+            get { return _wallKnockbackChance; }
+            set { if (_wallKnockbackChance != value) { _wallKnockbackChance = value; OnPropertyChanged(); } }
+        }
+
+        [SettingPropertyFloatingInteger("Charge Exhaustion Morale Drain", 0.0f, 8.0f, "0.0", HintText = "Morale drained per 0.5s from reckless Chargers grinding frontally against an unbroken disciplined wall.", Order = 4, RequireRestart = false)]
+        [SettingPropertyGroup("5. Anti-Charge Wall Realism", GroupOrder = 4)]
+        public float ChargeExhaustionMoraleShock
+        {
+            get { return _chargeExhaustionMoraleShock; }
+            set { if (_chargeExhaustionMoraleShock != value) { _chargeExhaustionMoraleShock = value; OnPropertyChanged(); } }
+        }
+
+        [SettingPropertyBool("AI Wall Anti-Wrap Width Brace", HintText = "When an enemy infantry mob charges within 45m, AI Shield Walls smoothly widen (keeping >= 2 ranks deep) to block wrap-around flanking.", Order = 5, RequireRestart = false)]
+        [SettingPropertyGroup("5. Anti-Charge Wall Realism", GroupOrder = 4)]
+        public bool EnableAntiWrapWidthBrace
+        {
+            get { return _enableAntiWrapWidthBrace; }
+            set { if (_enableAntiWrapWidthBrace != value) { _enableAntiWrapWidthBrace = value; OnPropertyChanged(); } }
         }
     }
 }
