@@ -1,3 +1,4 @@
+using System;
 using MCM.Abstractions.Attributes;
 using MCM.Abstractions.Attributes.v2;
 using MCM.Abstractions.Base.Global;
@@ -178,6 +179,57 @@ namespace SolidWallCohesion
         {
             get { return _enableBattleWarcries; }
             set { if (_enableBattleWarcries != value) { _enableBattleWarcries = value; OnPropertyChanged(); } }
+        }
+
+        [SettingPropertyButton("Reset All Settings to Default", Content = "Reset Defaults", Order = 14, RequireRestart = false, HintText = "Resets every slider and toggle back to the latest recommended default values.")]
+        [SettingPropertyGroup("1. General", GroupOrder = 0)]
+        public Action ResetToDefaults
+        {
+            get { return PerformResetToDefaults; }
+        }
+
+        private void PerformResetToDefaults()
+        {
+            EnableMod = true;
+            EnableRegroupPullBack = true;
+            EnableWidthMatching = false;
+            EnableAIAutoShieldWall = true;
+            EnableOverwhelmRout = true;
+            KeepSplitRegimentsOnDelegate = true;
+            EnableCombatSpacing = true;
+            ShowMoraleBar = true;
+            ShieldWallStayStill = true;
+            AIInfantryAdvanceInsteadOfCharge = true;
+            AIDepleteProjectilesFirst = true;
+            PreferLongestMeleeWeapon = true;
+            AggressiveShieldWallCombat = true;
+            EnableBattleWarcries = true;
+
+            CloseCohesionRadius = 3.0f;
+            SupportRadius = 10.0f;
+            MaxRegimentDrift = 18.0f;
+            WaveringMoraleFloor = 25.0f;
+            SolidWallMoraleBonus = 2.0f;
+
+            FrontlineRadius = 12.0f;
+            FrontlineOutnumberRatio = 4;
+            FrontlineMinEnemies = 12;
+            GlobalRoutMaxAllies = 15;
+            GlobalRoutRatio = 4;
+
+            WidthMatchDepthFactor = 0.40f;
+            MinCombatSpacing = 2.5f;
+            ShieldWallInfantryTriggerDist = 50.0f;
+            ShieldWallRangedTriggerDist = 140.0f;
+
+            EnableAntiChargeWall = true;
+            WallFrontalDamageReduction = 30;
+            WallCounterDamageBonus = 30;
+            WallKnockbackChance = 40;
+            ChargeExhaustionMoraleShock = 0.6f;
+            EnableAntiWrapWidthBrace = true;
+            EnableOrganicWaveFrontline = true;
+            EnableDisadvantageAntiBait = true;
         }
 
         [SettingPropertyFloatingInteger("Close Cohesion Radius (m)", 1.5f, 6.0f, "0.0 'm'", HintText = "Shoulder-to-shoulder distance to nearest ally.", Order = 0, RequireRestart = false)]
