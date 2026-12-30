@@ -97,6 +97,12 @@ namespace SolidWallCohesion
             new ConcurrentDictionary<Formation, byte>();
         private static readonly ConcurrentDictionary<Formation, byte> SkirmishStartedWithAmmo =
             new ConcurrentDictionary<Formation, byte>();
+        private static readonly ConcurrentDictionary<Formation, byte> AutoSkirmishInitialized =
+            new ConcurrentDictionary<Formation, byte>();
+        private static readonly ConcurrentDictionary<Formation, byte> UserManuallyDisabledSkirmish =
+            new ConcurrentDictionary<Formation, byte>();
+        private static readonly ConcurrentDictionary<Formation, float> SkirmishDisabledAtTime =
+            new ConcurrentDictionary<Formation, float>();
         private static readonly object KillLossLock = new object();
 
         private float _postDeployTimer;
@@ -107,6 +113,7 @@ namespace SolidWallCohesion
         private float _widthSyncTimer;
         private float _warcryTimer;
         private float _skirmishTimer;
+        private float _deploySkirmishInitTimer;
         private float _holdFireBowTimer;
         private float _nextWarcryInterval = 1.6f;
         private bool _hasLoggedError;
@@ -134,7 +141,6 @@ namespace SolidWallCohesion
         private readonly Dictionary<Formation, float> _playerClashLastContact = new Dictionary<Formation, float>();
         private readonly Dictionary<Formation, float> _skirmishVolleyPauseUntil = new Dictionary<Formation, float>();
         private readonly Dictionary<Formation, WorldPosition> _skirmishLastPos = new Dictionary<Formation, WorldPosition>();
-        private readonly HashSet<Formation> _autoSkirmishInitialized = new HashSet<Formation>();
         private readonly Random _warcryRng = new Random();
 
         public override MissionBehaviorType BehaviorType
@@ -226,7 +232,7 @@ namespace SolidWallCohesion
             return form != null && WithdrawingFormations.ContainsKey(form);
         }
 
-        internal static void SetFormationSkirmishing(Formation form, bool enabled)
+        internal static void SetFormationSkirmishingManual(Formation form, bool enabled)
         {
             if (form == null)
             {
@@ -234,6 +240,27 @@ namespace SolidWallCohesion
             }
             if (enabled)
             {
+                byte ignored;
+                UserManuallyDisabledSkirmish.TryRemove(form, out ignored);
+            }
+            else
+            {
+                UserManuallyDisabledSkirmish[form] = 1;
+            }
+            SetFormationSkirmishing(form, enabled);
+        }
+
+        internal static void SetFormationSkirmishing(Formation form, bool enabled)
+        {
+            if (form == null)
+            {
+                return;
+            }
+            AutoSkirmishInitialized[form] = 1;
+            if (enabled)
+            {
+                float ignoredTime;
+                SkirmishDisabledAtTime.TryRemove(form, out ignoredTime);
                 SkirmishingFormations[form] = 1;
                 bool isArcher = form.QuerySystem != null && (form.QuerySystem.IsRangedFormation || form.QuerySystem.IsRangedCavalryFormation);
                 if ((isArcher && FormationHasRangedAmmo(form)) || (!isArcher && BehaviorSolidWallInfantry.HasThrownAmmoRemaining(form)))
@@ -246,7 +273,21 @@ namespace SolidWallCohesion
                 byte ignored;
                 SkirmishingFormations.TryRemove(form, out ignored);
                 SkirmishStartedWithAmmo.TryRemove(form, out ignored);
+                if (Mission.Current != null)
+                {
+                    SkirmishDisabledAtTime[form] = Mission.Current.CurrentTime;
+                }
             }
+        }
+
+        internal static bool IsFormationEngagedInMelee(Formation form, float now)
+        {
+            if (form == null)
+            {
+                return false;
+            }
+            return ((now - GetLastFormationMeleeContactTime(form)) <= 2.5f) ||
+                   BehaviorSolidWallInfantry.HasActiveFrontlineContact(form, 2.2f);
         }
 
         internal static bool IsFormationSkirmishing(Formation form)
@@ -390,6 +431,7 @@ namespace SolidWallCohesion
             TrySubscribeOrderController();
             EnsureAllFormationsHaveSolidWallBehavior();
             RefreshFormationCombatGapCache();
+            InitializeDefaultSkirmishFormations();
         }
 
         public override void OnRemoveBehavior()
@@ -528,12 +570,21 @@ namespace SolidWallCohesion
 
                     if (orderType == OrderType.Charge ||
                         orderType == OrderType.ChargeWithTarget ||
-                        orderType == OrderType.Retreat ||
-                        orderType == OrderType.AIControlOn)
+                        orderType == OrderType.Retreat)
                     {
                         SetFormationSkirmishing(form, false);
                         _skirmishVolleyPauseUntil.Remove(form);
                         _skirmishLastPos.Remove(form);
+                    }
+                    else if (orderType == OrderType.AIControlOn && !IsFormationSkirmishing(form) && form.QuerySystem != null)
+                    {
+                        byte ignoredManual;
+                        UserManuallyDisabledSkirmish.TryRemove(form, out ignoredManual);
+                        if ((EnableAIArcherAutoSkirmish && form.QuerySystem.IsRangedFormation && FormationHasRangedAmmo(form)) ||
+                            (EnableInfantryAutoSkirmish && form.QuerySystem.IsInfantryFormation && BehaviorSolidWallInfantry.HasThrownAmmoForSkirmishStart(form)))
+                        {
+                            SetFormationSkirmishing(form, true);
+                        }
                     }
 
                     if (orderType == OrderType.FallBack)
@@ -661,8 +712,9 @@ namespace SolidWallCohesion
             _playerClashLastContact.Clear();
             _skirmishVolleyPauseUntil.Clear();
             _skirmishLastPos.Clear();
-            _autoSkirmishInitialized.Clear();
+            AutoSkirmishInitialized.Clear();
             _skirmishTimer = 0f;
+            _deploySkirmishInitTimer = 0f;
             _holdFireBowTimer = 0f;
             CachedCombatGaps.Clear();
             UnderMissileFireUntil.Clear();
@@ -676,6 +728,8 @@ namespace SolidWallCohesion
             WithdrawingFormations.Clear();
             SkirmishingFormations.Clear();
             SkirmishStartedWithAmmo.Clear();
+            UserManuallyDisabledSkirmish.Clear();
+            SkirmishDisabledAtTime.Clear();
             lock (KillLossLock)
             {
                 FormationRecentKills.Clear();
@@ -691,7 +745,26 @@ namespace SolidWallCohesion
         {
             base.OnMissionTick(dt);
 
-            if (Mission == null || Mission.Mode != MissionMode.Battle || !Mission.IsDeploymentFinished || !EnableMod)
+            if (Mission == null || !EnableMod)
+            {
+                return;
+            }
+
+            if (Mission.Mode == MissionMode.Deployment && !Mission.IsDeploymentFinished)
+            {
+                if (Mission.IsFieldBattle)
+                {
+                    _deploySkirmishInitTimer += dt;
+                    if (_deploySkirmishInitTimer >= 0.25f)
+                    {
+                        _deploySkirmishInitTimer = 0f;
+                        InitializeDefaultSkirmishFormations();
+                    }
+                }
+                return;
+            }
+
+            if (Mission.Mode != MissionMode.Battle || !Mission.IsDeploymentFinished)
             {
                 return;
             }
@@ -710,6 +783,10 @@ namespace SolidWallCohesion
 
             if (_postDeployTimer < PostDeploymentDelay)
             {
+                if (isField)
+                {
+                    InitializeDefaultSkirmishFormations();
+                }
                 _postDeployTimer += dt;
                 return;
             }
@@ -895,17 +972,43 @@ namespace SolidWallCohesion
             float enemyFrontProj = BehaviorSolidWallInfantry.MeasureCorridorFrontProjection(enemy, enemyCenter, -wallFacing, corridorHalfW);
             float trueFrontGap = centerNormalDist - myFrontProj - enemyFrontProj;
 
-            if (IsFormationSkirmishing(form) && trueFrontGap <= Math.Max(6.0f, SkirmishInfantryDist) + 6.0f)
+            if (IsFormationSkirmishing(form))
             {
-                BehaviorSolidWallInfantry.ReleaseShieldForThrowers(form);
-                return;
+                if (!BehaviorSolidWallInfantry.HasThrownAmmoRemaining(form) || IsFormationEngagedInMelee(form, now) || trueFrontGap <= 2.5f)
+                {
+                    SetFormationSkirmishing(form, false);
+                }
+                else
+                {
+                    float throwRange = BehaviorSolidWallInfantry.ComputeFormationDynamicThrowRange(form);
+                    if (trueFrontGap <= throwRange)
+                    {
+                        // Hold ground and deplete throwables (ZERO backpedal / ZERO maju-mundur!)
+                        BehaviorSolidWallInfantry.ReleaseShieldForThrowers(form);
+                        WorldPosition curLast;
+                        bool hasCommitted = _playerEngageLastPos.TryGetValue(form, out curLast) && curLast.IsValid;
+                        bool shouldPlant = !hasCommitted || Vec2.DotProduct(curLast.AsVec2 - myCenter, wallFacing) > 0.35f;
+                        if (shouldPlant)
+                        {
+                            WorldPosition holdWp = BehaviorSolidWallInfantry.MakeSafeWorldPosition(Mission.Scene, myCenter, form);
+                            if (holdWp.IsValid && holdWp.GetNavMesh() != UIntPtr.Zero)
+                            {
+                                form.SetMovementOrder(MovementOrder.MovementOrderMove(holdWp));
+                                form.SetFacingOrder(FacingOrder.FacingOrderLookAtDirection(wallFacing));
+                                _playerEngageLastPos[form] = holdWp;
+                            }
+                        }
+                        return;
+                    }
+                }
             }
 
             // MELEE ANCHOR LOCK FOR PLAYER ENGAGE:
-            // Once our soldiers are physically clashing in melee (<= 3.4m), FREEZE the formation's anchor & facing!
-            // Stops both formations from shifting/rotating their rectangles into an X whenever either side moves slightly.
-            // Individual wing/pocket soldiers still curve forward organically via Organic Wave curves.
-            bool hasContact = BehaviorSolidWallInfantry.HasActiveFrontlineContact(form, 3.4f);
+            // Only anchor once melee hits have ACTUALLY landed (recentMeleeHit) AND soldiers are within 1.65m!
+            // Prevents premature dead-freezing at 3.4m while staring at the enemy.
+            // If space opens ahead (trueFrontGap > combatGap + 0.25m), creep forward incrementally (NEVER backward!).
+            bool recentMeleeHit = (now - GetLastFormationMeleeContactTime(form)) <= 2.5f;
+            bool hasContact = recentMeleeHit && BehaviorSolidWallInfantry.HasActiveFrontlineContact(form, 1.65f);
             if (hasContact)
             {
                 _playerClashLastContact[form] = now;
@@ -919,13 +1022,25 @@ namespace SolidWallCohesion
                         _playerEngageLastPos[form] = anchorWp;
                     }
                 }
+                else if (trueFrontGap > combatGap + 0.25f)
+                {
+                    float creepStep = Math.Min(0.75f, trueFrontGap - combatGap);
+                    WorldPosition baseWp;
+                    Vec2 basePos = (_playerEngageLastPos.TryGetValue(form, out baseWp) && baseWp.IsValid) ? baseWp.AsVec2 : myCenter;
+                    WorldPosition creepWp = BehaviorSolidWallInfantry.MakeSafeWorldPosition(Mission.Scene, basePos + wallFacing * creepStep, form);
+                    if (creepWp.IsValid && creepWp.GetNavMesh() != UIntPtr.Zero)
+                    {
+                        form.SetMovementOrder(MovementOrder.MovementOrderMove(creepWp));
+                        _playerEngageLastPos[form] = creepWp;
+                    }
+                }
                 return;
             }
             else if (_playerClashAnchored.Contains(form))
             {
                 float lastC;
                 _playerClashLastContact.TryGetValue(form, out lastC);
-                if ((now - lastC) < 2.2f || trueFrontGap <= 4.5f)
+                if ((now - lastC) < 1.5f && trueFrontGap <= combatGap + 0.85f)
                 {
                     return;
                 }
@@ -971,7 +1086,7 @@ namespace SolidWallCohesion
                 if (!needPlant)
                 {
                     float committedAhead = Vec2.DotProduct(curLast.AsVec2 - myCenter, wallFacing);
-                    if (committedAhead > 0.35f || committedAhead < -0.5f)
+                    if (committedAhead > 0.35f)
                     {
                         needPlant = true;
                     }
@@ -1012,6 +1127,11 @@ namespace SolidWallCohesion
             {
                 advanceStep = Math.Max(advanceStep, Math.Min(16.0f, trueFrontGap));
             }
+            else if (trueFrontGap <= 5.0f && !enemyBackingUp)
+            {
+                // Steady Shield Wall press rank-by-rank (never surge past the enemy line like Charge!)
+                advanceStep = Math.Min(1.5f, advanceStep);
+            }
 
             Vec2 engageCenter = myCenter + wallFacing * advanceStep;
 
@@ -1022,6 +1142,11 @@ namespace SolidWallCohesion
 
             WorldPosition lastWp;
             bool hasLast = _playerEngageLastPos.TryGetValue(form, out lastWp);
+            if (hasLast && lastWp.IsValid && Vec2.DotProduct(engageCenter - lastWp.AsVec2, wallFacing) < -0.15f)
+            {
+                // Never pull an already-advanced Engage waypoint backward
+                return;
+            }
             float deadbandSq = (isStalematePush || enemyBackingUp) ? 0.16f : 1.00f;
             if (!hasLast || !lastWp.IsValid || lastWp.AsVec2.DistanceSquared(engageCenter) > deadbandSq)
             {
@@ -1598,6 +1723,39 @@ namespace SolidWallCohesion
                         {
                             byte ignored;
                             AgentsInShieldWallMelee.TryRemove(agent.Index, out ignored);
+
+                            if (formation.ArrangementOrder.OrderEnum == ArrangementOrder.ArrangementOrderEnum.ShieldWall &&
+                                formation.FiringOrder.OrderEnum == FiringOrder.RangedWeaponUsageOrderEnum.FireAtWill &&
+                                formation.QuerySystem != null &&
+                                formation.QuerySystem.ClosestSignificantlyLargeEnemyFormation != null &&
+                                formation.QuerySystem.ClosestSignificantlyLargeEnemyFormation.Formation != null)
+                            {
+                                float throwRange = BehaviorSolidWallInfantry.ComputeFormationDynamicThrowRange(formation) + 4.0f;
+                                Vec2 closeEnemyPos = formation.QuerySystem.ClosestSignificantlyLargeEnemyFormation.Formation.CachedAveragePosition;
+                                if (agent.Position.AsVec2.DistanceSquared(closeEnemyPos) <= throwRange * throwRange)
+                                {
+                                    EquipmentIndex thrownSlot = BehaviorSolidWallInfantry.FindThrownWeaponSlotWithAmmo(agent);
+                                    if (thrownSlot != EquipmentIndex.None)
+                                    {
+                                        agent.EnforceShieldUsage(Agent.UsageDirection.None);
+                                        if (agent.GetPrimaryWieldedItemIndex() != thrownSlot)
+                                        {
+                                            Agent.ActionCodeType act = agent.GetCurrentActionType(1);
+                                            if (act == Agent.ActionCodeType.Idle ||
+                                                act == Agent.ActionCodeType.Guard ||
+                                                act == Agent.ActionCodeType.Other)
+                                            {
+                                                Agent tgt = agent.GetTargetAgent();
+                                                bool inCloseMelee = tgt != null && tgt.IsActive() && agent.Position.AsVec2.DistanceSquared(tgt.Position.AsVec2) <= 20.25f;
+                                                if (!inCloseMelee)
+                                                {
+                                                    agent.TryToWieldWeaponInSlot(thrownSlot, Agent.WeaponWieldActionType.WithAnimation, false);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                     else
@@ -1632,7 +1790,12 @@ namespace SolidWallCohesion
                 if (currentTarget != null && currentTarget.IsActive())
                 {
                     float targetDistSq = agent.Position.AsVec2.DistanceSquared(currentTarget.Position.AsVec2);
-                    float maxLeashSq = 17.64f; // Strict 4.2m anti-bait leash so Shield Wall troops never break ranks to chase!
+                    ArrangementOrder.ArrangementOrderEnum arrEnum = formation.ArrangementOrder.OrderEnum;
+                    float maxLeashSq = (arrEnum == ArrangementOrder.ArrangementOrderEnum.ShieldWall ||
+                                        arrEnum == ArrangementOrder.ArrangementOrderEnum.Square ||
+                                        arrEnum == ArrangementOrder.ArrangementOrderEnum.Circle)
+                        ? 6.25f   // Strict 2.5m leash for Shield Wall / Square / Circle
+                        : 11.56f; // 3.4m leash for Line
                     if (farFromRegiment || targetDistSq > maxLeashSq)
                     {
                         agent.InvalidateTargetAgent();
@@ -2538,11 +2701,73 @@ namespace SolidWallCohesion
         // =====================================================================
         // 6. ACTIVE SKIRMISH SHOOT-AND-SCOOT & HOLD-FIRE KEEP BOWS READY
         // =====================================================================
+        private void InitializeDefaultSkirmishFormations()
+        {
+            if (Mission == null || !Mission.IsFieldBattle || Mission.Teams == null || !EnableMod)
+            {
+                return;
+            }
+
+            bool initArchers = EnableAIArcherAutoSkirmish;
+            bool initInfantry = EnableInfantryAutoSkirmish;
+            if (!initArchers && !initInfantry)
+            {
+                return;
+            }
+
+            var teams = Mission.Teams;
+            for (int t = 0; t < teams.Count; t++)
+            {
+                Team team = teams[t];
+                if (team == null || !team.IsValid || team.FormationsIncludingEmpty == null)
+                {
+                    continue;
+                }
+                var forms = team.FormationsIncludingEmpty;
+                for (int i = 0; i < forms.Count; i++)
+                {
+                    Formation f = forms[i];
+                    if (f == null || f.CountOfUnits < 5 || f.QuerySystem == null || AutoSkirmishInitialized.ContainsKey(f))
+                    {
+                        continue;
+                    }
+
+                    if (initArchers && f.QuerySystem.IsRangedFormation)
+                    {
+                        if (FormationHasRangedAmmo(f))
+                        {
+                            SetFormationSkirmishing(f, true);
+                        }
+                        else if (Mission.IsDeploymentFinished)
+                        {
+                            AutoSkirmishInitialized[f] = 1;
+                        }
+                    }
+                    else if (initInfantry && f.QuerySystem.IsInfantryFormation)
+                    {
+                        if (BehaviorSolidWallInfantry.HasThrownAmmoForSkirmishStart(f))
+                        {
+                            SetFormationSkirmishing(f, true);
+                        }
+                        else if (Mission.IsDeploymentFinished)
+                        {
+                            AutoSkirmishInitialized[f] = 1;
+                        }
+                    }
+                }
+            }
+        }
+
         private void UpdateSkirmishingFormations(bool isField)
         {
             if (Mission == null || Mission.Scene == null || Mission.Teams == null)
             {
                 return;
+            }
+
+            if (isField)
+            {
+                InitializeDefaultSkirmishFormations();
             }
 
             float now = Mission.CurrentTime;
@@ -2554,38 +2779,7 @@ namespace SolidWallCohesion
             List<Formation> toRemove = null;
             HashSet<Formation> activeSet = new HashSet<Formation>();
 
-            // 0. Default infantry auto-skirmish: formations carrying thrown weapons start with Skirmish ON
-            if (isField && EnableInfantryAutoSkirmish)
-            {
-                var initTeams = Mission.Teams;
-                for (int t = 0; t < initTeams.Count; t++)
-                {
-                    Team team = initTeams[t];
-                    if (team == null || !team.IsValid || team.FormationsIncludingEmpty == null)
-                    {
-                        continue;
-                    }
-                    var forms = team.FormationsIncludingEmpty;
-                    for (int i = 0; i < forms.Count; i++)
-                    {
-                        Formation f = forms[i];
-                        if (f != null &&
-                            f.CountOfUnits >= 5 &&
-                            f.QuerySystem != null &&
-                            f.QuerySystem.IsInfantryFormation &&
-                            !_autoSkirmishInitialized.Contains(f))
-                        {
-                            _autoSkirmishInitialized.Add(f);
-                            if (BehaviorSolidWallInfantry.HasThrownAmmoForSkirmishStart(f))
-                            {
-                                SetFormationSkirmishing(f, true);
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 1. All explicitly toggled formations (always honored regardless of class!)
+            // 1. All active skirmishing formations (auto-initialized defaults + manual toggles)
             foreach (KeyValuePair<Formation, byte> kv in SkirmishingFormations)
             {
                 Formation f = kv.Key;
@@ -2616,13 +2810,13 @@ namespace SolidWallCohesion
                 activeSet.Add(f);
             }
 
-            // 2. Default AI behavior: all AI archer/crossbow formations with ammo auto-skirmish in field battles
-            if (isField && EnableAIArcherAutoSkirmish)
+            // 8-second safe-from-melee timeout: auto-re-enable Skirmish for eligible formations not manually turned OFF
+            if (isField && (EnableAIArcherAutoSkirmish || EnableInfantryAutoSkirmish))
             {
-                var allTeams = Mission.Teams;
-                for (int t = 0; t < allTeams.Count; t++)
+                var safeTeams = Mission.Teams;
+                for (int t = 0; t < safeTeams.Count; t++)
                 {
-                    Team team = allTeams[t];
+                    Team team = safeTeams[t];
                     if (team == null || !team.IsValid || team.FormationsIncludingEmpty == null)
                     {
                         continue;
@@ -2631,15 +2825,38 @@ namespace SolidWallCohesion
                     for (int i = 0; i < forms.Count; i++)
                     {
                         Formation f = forms[i];
-                        if (f != null &&
-                            f.IsAIControlled &&
-                            f.CountOfUnits >= 5 &&
-                            f.QuerySystem != null &&
-                            f.QuerySystem.IsRangedFormation &&
-                            !activeSet.Contains(f) &&
-                            FormationHasRangedAmmo(f))
+                        if (f == null ||
+                            f.CountOfUnits < 5 ||
+                            f.QuerySystem == null ||
+                            IsFormationSkirmishing(f) ||
+                            UserManuallyDisabledSkirmish.ContainsKey(f))
                         {
-                            activeSet.Add(f);
+                            continue;
+                        }
+
+                        bool eligible = (EnableAIArcherAutoSkirmish && f.QuerySystem.IsRangedFormation && FormationHasRangedAmmo(f)) ||
+                                        (EnableInfantryAutoSkirmish && f.QuerySystem.IsInfantryFormation && BehaviorSolidWallInfantry.HasThrownAmmoRemaining(f));
+                        if (!eligible)
+                        {
+                            continue;
+                        }
+
+                        if (IsFormationEngagedInMelee(f, now))
+                        {
+                            LastFormationMeleeContactTime[f] = now;
+                            continue;
+                        }
+
+                        float disabledAt = 0f;
+                        SkirmishDisabledAtTime.TryGetValue(f, out disabledAt);
+                        float lastBusy = Math.Max(GetLastFormationMeleeContactTime(f), disabledAt);
+                        if ((now - lastBusy) >= 8.0f)
+                        {
+                            SetFormationSkirmishing(f, true);
+                            if (!f.IsAIControlled)
+                            {
+                                InformationManager.DisplayMessage(new InformationMessage("Safe for 8s - Skirmish ON"));
+                            }
                         }
                     }
                 }
@@ -2647,12 +2864,59 @@ namespace SolidWallCohesion
 
             foreach (Formation form in activeSet)
             {
+                // Auto-OFF on actual battle mode (engaged in melee — NOT merely being chased!)
+                if (IsFormationEngagedInMelee(form, now))
+                {
+                    LastFormationMeleeContactTime[form] = now;
+                    if (toRemove == null) toRemove = new List<Formation>();
+                    toRemove.Add(form);
+                    continue;
+                }
+
                 bool isArcherClass = form.QuerySystem != null &&
                                      (form.QuerySystem.IsRangedFormation || form.QuerySystem.IsRangedCavalryFormation);
                 float myInfSafe = isArcherClass ? archerInfDist : infSkirmishDist;
                 float myCavSafe = isArcherClass ? archerCavDist : infSkirmishCavDist;
 
                 Vec2 myCenter = form.CachedAveragePosition;
+
+                // Infantry with Skirmish ON: HOLD & DEPLETE THROWABLES (NO backward kiting / ZERO maju-mundur!)
+                // Only archers/crossbowmen keep the 100m/150m shoot-and-scoot kiting below.
+                if (!isArcherClass)
+                {
+                    float closestEnemyDist = float.MaxValue;
+                    var infTeams = Mission.Teams;
+                    for (int t = 0; t < infTeams.Count; t++)
+                    {
+                        Team other = infTeams[t];
+                        if (other == null || !other.IsValid || !form.Team.IsEnemyOf(other) || other.FormationsIncludingEmpty == null)
+                        {
+                            continue;
+                        }
+                        var forms = other.FormationsIncludingEmpty;
+                        for (int f = 0; f < forms.Count; f++)
+                        {
+                            Formation ef = forms[f];
+                            if (ef == null || ef.CountOfUnits <= 0)
+                            {
+                                continue;
+                            }
+                            float d = myCenter.Distance(ef.CachedAveragePosition);
+                            if (d < closestEnemyDist)
+                            {
+                                closestEnemyDist = d;
+                            }
+                        }
+                    }
+
+                    float throwRange = BehaviorSolidWallInfantry.ComputeFormationDynamicThrowRange(form);
+                    if (closestEnemyDist <= throwRange + 4.0f)
+                    {
+                        BehaviorSolidWallInfantry.ReleaseShieldForThrowers(form);
+                    }
+                    continue;
+                }
+
                 float closestRatio = float.MaxValue;
                 Vec2 weightedEscape = Vec2.Zero;
 
@@ -2705,13 +2969,13 @@ namespace SolidWallCohesion
                     continue;
                 }
 
-                if (!isArcherClass && closestRatio <= 2.0f)
+                if (!isArcherClass && closestRatio <= 2.6f)
                 {
                     BehaviorSolidWallInfantry.ReleaseShieldForThrowers(form);
                 }
 
-                float panicEscapeDist = isArcherClass ? 26.0f : 12.0f;
-                float scootEscapeDist = isArcherClass ? 22.0f : 9.0f;
+                float panicEscapeDist = isArcherClass ? 26.0f : 8.0f;
+                float scootEscapeDist = isArcherClass ? 22.0f : 6.0f;
 
                 // Ensure escape direction is valid
                 Vec2 escapeDir;

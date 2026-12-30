@@ -347,9 +347,10 @@ namespace SolidWallCohesion
             bool withinInfantryTrigger = edgeGap <= ShieldWallInfantryTriggerDist;
 
             // =================================================================
-            // INFANTRY AUTO-SKIRMISH (DEFAULTS ON FOR THROWN-WEAPON FORMATIONS):
-            // Closes into throwing band, holds/kites in Line + FireAtWill until
-            // projectiles are depleted (or 8s stalemate), then auto-turns OFF
+            // INFANTRY AUTO-SKIRMISH (HOLD & DEPLETE THROWABLES — ZERO MAJU-MUNDUR!):
+            // Marches cohesively until inside dynamic weapon-based throwing range,
+            // then HOLDS GROUND in Line + FireAtWill until ALL throwables are depleted
+            // (or enemy closes to melee <= 4.5m, or 12s stalemate). Then auto-turns OFF
             // and resumes disciplined Shield Wall advance/melee!
             // =================================================================
             if (SolidWallCohesionBehavior.IsFormationSkirmishing(Formation))
@@ -357,7 +358,7 @@ namespace SolidWallCohesion
                 int skWithAmmo, skSampled, skTotalAmmo;
                 CountThrownAmmo(Formation, out skWithAmmo, out skSampled, out skTotalAmmo);
                 bool hasRemaining = skSampled > 0 && skWithAmmo > 0 && (skSampled < 15 || skWithAmmo * 100 >= skSampled * 4);
-                if (!hasRemaining)
+                if (!hasRemaining || SolidWallCohesionBehavior.IsFormationEngagedInMelee(Formation, now) || edgeGap <= 2.5f)
                 {
                     _skirmishActiveSince = -999f;
                     _skirmishLastAmmoCount = -1;
@@ -365,8 +366,8 @@ namespace SolidWallCohesion
                 }
                 else
                 {
-                    float infDist = Math.Max(6.0f, Cfg != null ? Cfg.SkirmishInfantryDist : 12.0f);
-                    if (edgeGap > infDist + 8.0f)
+                    float throwRange = ComputeFormationDynamicThrowRange(Formation);
+                    if (edgeGap > throwRange)
                     {
                         _skirmishActiveSince = -999f;
                         _holdPos = WorldPosition.Invalid;
@@ -389,7 +390,7 @@ namespace SolidWallCohesion
                         _skirmishLastAmmoCount = skTotalAmmo;
                     }
 
-                    if ((now - _skirmishActiveSince) >= 8.0f)
+                    if ((now - _skirmishActiveSince) >= 12.0f)
                     {
                         _skirmishActiveSince = -999f;
                         _skirmishLastAmmoCount = -1;
@@ -404,12 +405,6 @@ namespace SolidWallCohesion
                         }
                         Formation.SetFiringOrder(FiringOrder.FiringOrderFireAtWill);
                         ReleaseShieldForThrowers(Formation);
-
-                        if (edgeGap < infDist + 2.0f)
-                        {
-                            _yieldMovementToSkirmish = true;
-                            return;
-                        }
 
                         if (justEnteredBand)
                         {
@@ -452,14 +447,12 @@ namespace SolidWallCohesion
             }
 
             // =================================================================
-            // MELEE ANCHOR LOCK (ELIMINATES SCISSOR-BLADE "X" CROSSING!):
-            // Once soldiers are physically fighting in melee contact, FREEZE the formation rectangle's
-            // center & facing completely so moving/adjusting by the player NEVER causes the AI wall
-            // to pivot or march its grid through the player's line!
-            // Individual soldiers still organically wave/conform locally via Organic Wave curves.
-            // Unlocks cleanly ONLY when the enemy genuinely disengages far away (> 5.5m, no melee contact for 2.2s).
+            // MELEE ANCHOR LOCK (ELIMINATES SCISSOR-BLADE "X" CROSSING & 3.4m STARE-DOWN!):
+            // Only anchor once melee hits have ACTUALLY landed (recentMeleeHit) AND soldiers are within 1.65m!
+            // Unlocks cleanly when contact drops for >= 1.5s or gap widens past combatGap + 1.2m.
             // =================================================================
-            bool hasPhysicalMeleeContact = HasActiveFrontlineContact(Formation, 3.4f);
+            bool recentMeleeHit = (now - SolidWallCohesionBehavior.GetLastFormationMeleeContactTime(Formation)) <= 2.5f;
+            bool hasPhysicalMeleeContact = recentMeleeHit && HasActiveFrontlineContact(Formation, 1.65f);
             if (hasPhysicalMeleeContact)
             {
                 _clashAnchorLastContactTime = now;
@@ -479,7 +472,7 @@ namespace SolidWallCohesion
             else if (_clashAnchored)
             {
                 float sinceContact = now - _clashAnchorLastContactTime;
-                if (sinceContact >= 2.2f && edgeGap > 4.5f)
+                if (sinceContact >= 1.5f || edgeGap > combatGap + 1.2f)
                 {
                     _clashAnchored = false;
                 }
@@ -782,7 +775,7 @@ namespace SolidWallCohesion
                 else
                 {
                     float committedAhead = Vec2.DotProduct(_lastCommittedMovePos.AsVec2 - myCenter, wallFacing);
-                    if (committedAhead > 0.35f || committedAhead < -0.5f)
+                    if (committedAhead > 0.35f)
                     {
                         _lastCommittedMovePos = MakeSafeWorldPosition(Mission.Current.Scene, myCenter, Formation);
                     }
@@ -820,6 +813,10 @@ namespace SolidWallCohesion
             // Real open space exists ahead, enemy backing up, or anti-stalemate closing -> advance cleanly along wallFacing!
             float pursuitLead = enemyBackingUp ? Math.Min(4.5f, enemyAwaySpeed * 1.4f + 1.0f) : 0f;
             float advanceStep = Math.Max(0.45f, (trueFrontGap - effectiveCombatGap) + pursuitLead);
+            if (trueFrontGap <= 5.0f && !enemyBackingUp)
+            {
+                advanceStep = Math.Min(1.5f, advanceStep);
+            }
             Vec2 finalEngage2D = myCenter + wallFacing * advanceStep;
             bool isStalematePush = effectiveCombatGap < combatGap - 0.05f;
             if (isStalematePush || enemyBackingUp)
@@ -1397,7 +1394,7 @@ namespace SolidWallCohesion
             }
             int withAmmo, sampled, totalAmmo;
             CountThrownAmmo(form, out withAmmo, out sampled, out totalAmmo);
-            return sampled > 0 && withAmmo * 100 >= sampled * 8;
+            return sampled > 0 && withAmmo > 0 && withAmmo * 100 >= sampled * 5;
         }
 
         internal static bool HasThrownAmmoRemaining(Formation form)
@@ -1439,6 +1436,94 @@ namespace SolidWallCohesion
             }
         }
 
+        private static bool IsThrownWeapon(MissionWeapon w)
+        {
+            if (w.IsEmpty || w.Amount <= 0)
+            {
+                return false;
+            }
+            if (w.Item != null && w.Item.ItemType == ItemObject.ItemTypeEnum.Thrown)
+            {
+                return true;
+            }
+            return w.CurrentUsageItem != null && w.CurrentUsageItem.IsConsumable &&
+                   (w.CurrentUsageItem.WeaponClass == WeaponClass.Javelin ||
+                    w.CurrentUsageItem.WeaponClass == WeaponClass.ThrowingAxe ||
+                    w.CurrentUsageItem.WeaponClass == WeaponClass.ThrowingKnife ||
+                    w.CurrentUsageItem.WeaponClass == WeaponClass.Stone);
+        }
+
+        internal static float ComputeFormationDynamicThrowRange(Formation form)
+        {
+            if (form == null)
+            {
+                return 18.0f;
+            }
+            var units = form.UnitsWithoutLooseDetachedOnes;
+            if (units == null || units.Count == 0)
+            {
+                return 18.0f;
+            }
+
+            List<float> ranges = new List<float>(24);
+            int step = Math.Max(1, units.Count / 24);
+            for (int i = 0; i < units.Count; i += step)
+            {
+                Agent a = units[i] as Agent;
+                if (a == null || !a.IsActive() || !a.IsHuman || a.Equipment == null)
+                {
+                    continue;
+                }
+
+                float bestSpeed = 0f;
+                for (EquipmentIndex s = EquipmentIndex.Weapon0; s <= EquipmentIndex.Weapon3; s++)
+                {
+                    MissionWeapon w = a.Equipment[s];
+                    if (!IsThrownWeapon(w))
+                    {
+                        continue;
+                    }
+                    int spd = 0;
+                    if (w.CurrentUsageItem != null && w.CurrentUsageItem.IsConsumable && w.CurrentUsageItem.IsRangedWeapon && w.CurrentUsageItem.MissileSpeed > 0)
+                    {
+                        spd = w.CurrentUsageItem.MissileSpeed;
+                    }
+                    else if (w.Item != null && w.Item.Weapons != null)
+                    {
+                        for (int wi = 0; wi < w.Item.Weapons.Count; wi++)
+                        {
+                            WeaponComponentData wcd = w.Item.Weapons[wi];
+                            if (wcd != null && wcd.IsConsumable && wcd.IsRangedWeapon && wcd.MissileSpeed > spd)
+                            {
+                                spd = wcd.MissileSpeed;
+                            }
+                        }
+                    }
+                    if (spd <= 0)
+                    {
+                        spd = 22;
+                    }
+                    if (spd > bestSpeed)
+                    {
+                        bestSpeed = spd;
+                    }
+                }
+
+                if (bestSpeed > 0f)
+                {
+                    ranges.Add(Clamp(bestSpeed * 0.85f, 12.0f, 30.0f));
+                }
+            }
+
+            if (ranges.Count == 0)
+            {
+                return 18.0f;
+            }
+
+            ranges.Sort();
+            return ranges[ranges.Count / 2];
+        }
+
         private static int CountUnitThrownAmmo(Agent a)
         {
             if (a == null || a.Equipment == null)
@@ -1449,17 +1534,29 @@ namespace SolidWallCohesion
             for (EquipmentIndex s = EquipmentIndex.Weapon0; s <= EquipmentIndex.Weapon3; s++)
             {
                 MissionWeapon w = a.Equipment[s];
-                if (!w.IsEmpty && w.CurrentUsageItem != null && w.CurrentUsageItem.IsConsumable &&
-                    (w.CurrentUsageItem.WeaponClass == WeaponClass.Javelin ||
-                     w.CurrentUsageItem.WeaponClass == WeaponClass.ThrowingAxe ||
-                     w.CurrentUsageItem.WeaponClass == WeaponClass.ThrowingKnife ||
-                     w.CurrentUsageItem.WeaponClass == WeaponClass.Stone) &&
-                    w.Amount > 0)
+                if (IsThrownWeapon(w))
                 {
                     sum += w.Amount;
                 }
             }
             return sum;
+        }
+
+        internal static EquipmentIndex FindThrownWeaponSlotWithAmmo(Agent a)
+        {
+            if (a == null || a.Equipment == null)
+            {
+                return EquipmentIndex.None;
+            }
+            for (EquipmentIndex s = EquipmentIndex.Weapon0; s <= EquipmentIndex.Weapon3; s++)
+            {
+                MissionWeapon w = a.Equipment[s];
+                if (IsThrownWeapon(w))
+                {
+                    return s;
+                }
+            }
+            return EquipmentIndex.None;
         }
 
         internal static void ReleaseShieldForThrowers(Formation form)
@@ -1473,12 +1570,34 @@ namespace SolidWallCohesion
             {
                 return;
             }
+            bool fireAtWill = form.FiringOrder.OrderEnum == FiringOrder.RangedWeaponUsageOrderEnum.FireAtWill;
             for (int i = 0; i < units.Count; i++)
             {
                 Agent a = units[i] as Agent;
-                if (a != null && a.IsActive() && a.IsHuman && !a.HasMount && a.Equipment != null && a.Equipment.ContainsThrownWeapon())
+                if (a == null || !a.IsActive() || !a.IsHuman || a.HasMount || a.Equipment == null)
                 {
-                    a.EnforceShieldUsage(Agent.UsageDirection.None);
+                    continue;
+                }
+                EquipmentIndex thrownSlot = FindThrownWeaponSlotWithAmmo(a);
+                if (thrownSlot == EquipmentIndex.None)
+                {
+                    continue;
+                }
+                a.EnforceShieldUsage(Agent.UsageDirection.None);
+                if (fireAtWill && a.GetPrimaryWieldedItemIndex() != thrownSlot)
+                {
+                    Agent.ActionCodeType act = a.GetCurrentActionType(1);
+                    if (act == Agent.ActionCodeType.Idle ||
+                        act == Agent.ActionCodeType.Guard ||
+                        act == Agent.ActionCodeType.Other)
+                    {
+                        Agent tgt = a.GetTargetAgent();
+                        bool inCloseMelee = tgt != null && tgt.IsActive() && a.Position.AsVec2.DistanceSquared(tgt.Position.AsVec2) <= 20.25f;
+                        if (!inCloseMelee)
+                        {
+                            a.TryToWieldWeaponInSlot(thrownSlot, Agent.WeaponWieldActionType.WithAnimation, false);
+                        }
+                    }
                 }
             }
         }

@@ -661,38 +661,29 @@ namespace SolidWallCohesion
                 reachM = wielded.CurrentUsageItem.WeaponLength / 100.0f;
             }
 
-            float innerReach = Math.Max(1.85f, reachM + 0.65f);
-            float outerCutoff = innerReach + 0.85f;
+            float tightReach = Math.Max(1.35f, Math.Min(2.35f, reachM + 0.35f));
 
-            // Organic Waving Frontline (v3.5.5):
-            // While marching from afar -> strict straight Shield Wall!
-            // Once this formation is actively clashing in melee -> relax rigid straight-ruler GoToPos slack (up to 5.5m)
-            // and let wing/pocket soldiers organically step 2-6m forward to conform to the enemy's contour (wavy frontline, ZERO X-crossing!),
-            // while still locking GoToPos sharply beyond 8.5m so the wall never breaks apart to chase bait!
-            ModSettings cfg = ModSettings.Instance;
-            bool organicWaveEnabled = cfg == null || cfg.EnableOrganicWaveFrontline;
-            bool inActiveClash = false;
-            if (organicWaveEnabled && Mission.Current != null)
+            if (arr == ArrangementOrder.ArrangementOrderEnum.ShieldWall ||
+                arr == ArrangementOrder.ArrangementOrderEnum.Square ||
+                arr == ArrangementOrder.ArrangementOrderEnum.Circle)
             {
-                float lastHit = SolidWallCohesionBehavior.GetLastFormationMeleeContactTime(form);
-                if (lastHit > 0f && (Mission.Current.CurrentTime - lastHit) <= 4.5f)
-                {
-                    inActiveClash = true;
-                }
-            }
-
-            if (inActiveClash)
-            {
-                // Tight disciplined wave contour (~1.5-2m local conformance only, never breaking ranks like Charge!)
-                float waveOuter = innerReach + 1.0f;
-                hac.OverrideBehaviorParams(HumanAIComponent.AISimpleBehaviorKind.GoToPos, 0.45f, 1.8f, 5.5f, 3.4f, 12.0f);
-                hac.OverrideBehaviorParams(HumanAIComponent.AISimpleBehaviorKind.Melee, 10.0f, innerReach, 7.0f, waveOuter, 0.05f);
+                // Strict Shield Wall rank discipline: ZERO Charge moshpit, steady forward press & tight strike reach
+                hac.OverrideBehaviorParams(HumanAIComponent.AISimpleBehaviorKind.GoToPos, 0.85f, 0.70f, 9.5f, 1.65f, 18.0f);
+                hac.OverrideBehaviorParams(HumanAIComponent.AISimpleBehaviorKind.Melee, 10.0f, tightReach, 2.5f, tightReach + 0.40f, 0.05f);
             }
             else
             {
-                // Crisp straight disciplined wall while marching / approaching / holding before clash
-                hac.OverrideBehaviorParams(HumanAIComponent.AISimpleBehaviorKind.GoToPos, 0.5f, 1.5f, 4.5f, 3.5f, 12.0f);
-                hac.OverrideBehaviorParams(HumanAIComponent.AISimpleBehaviorKind.Melee, 10.0f, innerReach, 8.0f, outerCutoff, 0.05f);
+                // Line formation: disciplined yet slightly looser melee conformance than Shield Wall
+                hac.OverrideBehaviorParams(HumanAIComponent.AISimpleBehaviorKind.GoToPos, 0.70f, 1.00f, 7.5f, 2.20f, 15.0f);
+                hac.OverrideBehaviorParams(HumanAIComponent.AISimpleBehaviorKind.Melee, 10.0f, tightReach + 0.25f, 4.0f, tightReach + 0.70f, 0.05f);
+            }
+
+            // Boost Ranged behavior for infantry carrying throwables when Fire at Will is ON
+            // so Shield Wall's native ranged suppression never blocks throwing javelins/axes/pilums!
+            if (form.FiringOrder.OrderEnum == FiringOrder.RangedWeaponUsageOrderEnum.FireAtWill &&
+                BehaviorSolidWallInfantry.FindThrownWeaponSlotWithAmmo(agent) != EquipmentIndex.None)
+            {
+                hac.OverrideBehaviorParams(HumanAIComponent.AISimpleBehaviorKind.Ranged, 0.0f, 3.5f, 8.5f, 22.0f, 6.0f);
             }
 
             // 3. Push the updated curves to native C++ agent immediately!
@@ -757,6 +748,26 @@ namespace SolidWallCohesion
                 if (inMelee)
                 {
                     __instance.EnforceShieldUsage(Agent.UsageDirection.None);
+                }
+                else if (form.FiringOrder.OrderEnum == FiringOrder.RangedWeaponUsageOrderEnum.FireAtWill &&
+                         BehaviorSolidWallInfantry.FindThrownWeaponSlotWithAmmo(__instance) != EquipmentIndex.None)
+                {
+                    bool releaseForThrow = SolidWallCohesionBehavior.IsFormationSkirmishing(form);
+                    if (!releaseForThrow &&
+                        form.QuerySystem.ClosestSignificantlyLargeEnemyFormationReadOnly != null &&
+                        form.QuerySystem.ClosestSignificantlyLargeEnemyFormationReadOnly.Formation != null)
+                    {
+                        float throwRange = BehaviorSolidWallInfantry.ComputeFormationDynamicThrowRange(form) + 4.0f;
+                        Vec2 enemyPos = form.QuerySystem.ClosestSignificantlyLargeEnemyFormationReadOnly.Formation.CachedAveragePosition;
+                        if (__instance.Position.AsVec2.DistanceSquared(enemyPos) <= throwRange * throwRange)
+                        {
+                            releaseForThrow = true;
+                        }
+                    }
+                    if (releaseForThrow)
+                    {
+                        __instance.EnforceShieldUsage(Agent.UsageDirection.None);
+                    }
                 }
             }
             catch
@@ -1141,7 +1152,7 @@ namespace SolidWallCohesion
                 Formation f = selected[i];
                 if (f != null)
                 {
-                    SolidWallCohesionBehavior.SetFormationSkirmishing(f, turningOn);
+                    SolidWallCohesionBehavior.SetFormationSkirmishingManual(f, turningOn);
                 }
             }
 
