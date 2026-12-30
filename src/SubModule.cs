@@ -672,13 +672,10 @@ namespace SolidWallCohesion
 
             if (inActiveClash)
             {
-                // Flexible organic wave contour:
-                //  - Soldiers already at contact stop trying to shove through the enemy to a rigid straight slot behind them!
-                //  - Adjacent wing/pocket soldiers step forward naturally (up to ~6m) to curve around uneven lines & 150v300 flanks!
-                float waveInner = Math.Max(innerReach, 3.2f);
-                float waveOuter = Math.Max(outerCutoff, 6.8f);
-                hac.OverrideBehaviorParams(HumanAIComponent.AISimpleBehaviorKind.GoToPos, 0.25f, 3.2f, 2.4f, 6.2f, 12.0f);
-                hac.OverrideBehaviorParams(HumanAIComponent.AISimpleBehaviorKind.Melee, 10.0f, waveInner, 7.2f, waveOuter, 0.05f);
+                // Tight disciplined wave contour (~1.5-2m local conformance only, never breaking ranks like Charge!)
+                float waveOuter = innerReach + 1.0f;
+                hac.OverrideBehaviorParams(HumanAIComponent.AISimpleBehaviorKind.GoToPos, 0.45f, 1.8f, 5.5f, 3.4f, 12.0f);
+                hac.OverrideBehaviorParams(HumanAIComponent.AISimpleBehaviorKind.Melee, 10.0f, innerReach, 7.0f, waveOuter, 0.05f);
             }
             else
             {

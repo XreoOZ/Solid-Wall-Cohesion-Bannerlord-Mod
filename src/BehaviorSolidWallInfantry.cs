@@ -32,11 +32,11 @@ namespace SolidWallCohesion
             EngageLine
         }
 
-        private const float VolleyEnterEdgeMin = 9.0f;
-        private const float VolleyEnterEdgeMax = 26.0f;
+        private const float VolleyEnterEdgeMin = 10.0f;
+        private const float VolleyEnterEdgeMax = 34.0f;
         private const float VolleyAbortCloseEdge = 8.0f;
-        private const float VolleyAbortFarEdge = 31.0f;
-        private const float VolleyInactivityTimeout = 2.5f;
+        private const float VolleyAbortFarEdge = 39.0f;
+        private const float VolleyInactivityTimeout = 5.0f;
         private const float MaxReformWaitSeconds = 2.5f;
         private const float EngagePosDeadbandSq = 1.44f; // 1.2m anti-jitter hysteresis
 
@@ -171,6 +171,7 @@ namespace SolidWallCohesion
                     Formation.SetArrangementOrder(ArrangementOrder.ArrangementOrderLine);
                 }
                 Formation.SetFiringOrder(FiringOrder.FiringOrderFireAtWill);
+                ReleaseShieldForThrowers(Formation);
             }
             else if (_isHoldingShieldWall && EnableAIAutoShieldWall)
             {
@@ -383,15 +384,15 @@ namespace SolidWallCohesion
             // --- STATE 1: JAVELIN VOLLEY (ONLY REAL TARGET + CLEAR 3D LOS + EFFECTIVE RANGE) ---
             if (_state == WallState.JavelinVolley)
             {
-                int withAmmo, sampled;
-                CountThrownAmmo(Formation, out withAmmo, out sampled);
+                int withAmmo, sampled, totalAmmo;
+                CountThrownAmmo(Formation, out withAmmo, out sampled, out totalAmmo);
                 bool hasAmmo = sampled > 0 && (withAmmo * 100 >= sampled * 4);
 
-                bool activelyThrowing = Formation.QuerySystem.MakingRangedAttackRatio > 0.01f || withAmmo < _volleyLastAmmoCount;
+                bool activelyThrowing = Formation.QuerySystem.MakingRangedAttackRatio > 0.005f || totalAmmo < _volleyLastAmmoCount;
                 if (activelyThrowing)
                 {
                     _volleyLastActiveTime = now;
-                    _volleyLastAmmoCount = withAmmo;
+                    _volleyLastAmmoCount = totalAmmo;
                 }
 
                 bool inactiveTooLong = (now - _volleyLastActiveTime) >= VolleyInactivityTimeout;
@@ -410,6 +411,12 @@ namespace SolidWallCohesion
                 else
                 {
                     _isHoldingShieldWall = false;
+                    if (Formation.ArrangementOrder.OrderEnum == ArrangementOrder.ArrangementOrderEnum.ShieldWall)
+                    {
+                        Formation.SetArrangementOrder(ArrangementOrder.ArrangementOrderLine);
+                    }
+                    Formation.SetFiringOrder(FiringOrder.FiringOrderFireAtWill);
+                    ReleaseShieldForThrowers(Formation);
                     WorldPosition hold = GetOrCreateHoldPosition(myCenter);
                     CurrentOrder = MovementOrder.MovementOrderMove(hold);
                     CurrentFacingOrder = FacingOrder.FacingOrderLookAtDirection(dirToEnemy);
@@ -417,24 +424,31 @@ namespace SolidWallCohesion
                 }
             }
 
-            // --- CHECK ENTRY INTO JAVELIN VOLLEY FROM APPROACH ---
-            if (_state == WallState.Approach &&
+            // --- CHECK ENTRY INTO JAVELIN VOLLEY FROM APPROACH OR ENGAGE LINE ---
+            if ((_state == WallState.Approach || _state == WallState.EngageLine) &&
+                !_clashAnchored &&
                 AIDepleteProjectilesFirst &&
                 !_volleyCompleted &&
                 IsSignificantTarget(target) &&
                 edgeGap >= VolleyEnterEdgeMin &&
                 edgeGap <= VolleyEnterEdgeMax)
             {
-                int withAmmo, sampled;
-                CountThrownAmmo(Formation, out withAmmo, out sampled);
-                bool enoughAmmo = sampled > 0 && (withAmmo * 100 >= sampled * 12);
+                int withAmmo, sampled, totalAmmo;
+                CountThrownAmmo(Formation, out withAmmo, out sampled, out totalAmmo);
+                bool enoughAmmo = sampled > 0 && (withAmmo * 100 >= sampled * 8);
 
                 if (enoughAmmo && HasTerrainLineOfSight(Mission.Current.Scene, myCenter, enemyCenter))
                 {
                     TransitionTo(WallState.JavelinVolley, now, myCenter);
                     _volleyLastActiveTime = now;
-                    _volleyLastAmmoCount = withAmmo;
+                    _volleyLastAmmoCount = totalAmmo;
                     _isHoldingShieldWall = false;
+                    if (Formation.ArrangementOrder.OrderEnum == ArrangementOrder.ArrangementOrderEnum.ShieldWall)
+                    {
+                        Formation.SetArrangementOrder(ArrangementOrder.ArrangementOrderLine);
+                    }
+                    Formation.SetFiringOrder(FiringOrder.FiringOrderFireAtWill);
+                    ReleaseShieldForThrowers(Formation);
                     WorldPosition hold = GetOrCreateHoldPosition(myCenter);
                     CurrentOrder = MovementOrder.MovementOrderMove(hold);
                     CurrentFacingOrder = FacingOrder.FacingOrderLookAtDirection(dirToEnemy);
@@ -1187,8 +1201,15 @@ namespace SolidWallCohesion
 
         private static void CountThrownAmmo(Formation form, out int withAmmo, out int sampled)
         {
+            int ignoredTotal;
+            CountThrownAmmo(form, out withAmmo, out sampled, out ignoredTotal);
+        }
+
+        private static void CountThrownAmmo(Formation form, out int withAmmo, out int sampled, out int totalAmmo)
+        {
             withAmmo = 0;
             sampled = 0;
+            totalAmmo = 0;
             var units = form.UnitsWithoutLooseDetachedOnes;
             if (units == null || units.Count == 0)
             {
@@ -1202,10 +1223,56 @@ namespace SolidWallCohesion
                 if (a != null && a.IsActive() && a.IsHuman && a.Equipment != null)
                 {
                     sampled++;
-                    if (a.Equipment.ContainsThrownWeapon())
+                    int unitThrown = CountUnitThrownAmmo(a);
+                    if (unitThrown > 0)
                     {
                         withAmmo++;
+                        totalAmmo += unitThrown;
                     }
+                }
+            }
+        }
+
+        private static int CountUnitThrownAmmo(Agent a)
+        {
+            if (a == null || a.Equipment == null)
+            {
+                return 0;
+            }
+            int sum = 0;
+            for (EquipmentIndex s = EquipmentIndex.Weapon0; s <= EquipmentIndex.Weapon3; s++)
+            {
+                MissionWeapon w = a.Equipment[s];
+                if (!w.IsEmpty && w.CurrentUsageItem != null && w.CurrentUsageItem.IsConsumable &&
+                    (w.CurrentUsageItem.WeaponClass == WeaponClass.Javelin ||
+                     w.CurrentUsageItem.WeaponClass == WeaponClass.ThrowingAxe ||
+                     w.CurrentUsageItem.WeaponClass == WeaponClass.ThrowingKnife ||
+                     w.CurrentUsageItem.WeaponClass == WeaponClass.Stone) &&
+                    w.Amount > 0)
+                {
+                    sum += w.Amount;
+                }
+            }
+            return sum;
+        }
+
+        private static void ReleaseShieldForThrowers(Formation form)
+        {
+            if (form == null)
+            {
+                return;
+            }
+            var units = form.UnitsWithoutLooseDetachedOnes;
+            if (units == null || units.Count == 0)
+            {
+                return;
+            }
+            for (int i = 0; i < units.Count; i++)
+            {
+                Agent a = units[i] as Agent;
+                if (a != null && a.IsActive() && a.IsHuman && !a.HasMount && a.Equipment != null && a.Equipment.ContainsThrownWeapon())
+                {
+                    a.EnforceShieldUsage(Agent.UsageDirection.None);
                 }
             }
         }

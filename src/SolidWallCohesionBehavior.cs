@@ -27,17 +27,17 @@ namespace SolidWallCohesion
 
         private static bool EnableMod { get { return Cfg == null || Cfg.EnableMod; } }
         private static bool EnableRegroupPullBack { get { return Cfg == null || Cfg.EnableRegroupPullBack; } }
-        private static bool EnableWidthMatching { get { return Cfg != null && Cfg.EnableWidthMatching; } }
+        private static bool EnableWidthMatching { get { return Cfg == null || Cfg.EnableWidthMatching; } }
         private static bool EnableAIAutoShieldWall { get { return Cfg == null || Cfg.EnableAIAutoShieldWall; } }
         private static bool EnableOverwhelmRout { get { return Cfg == null || Cfg.EnableOverwhelmRout; } }
         private static bool EnableCombatSpacing { get { return Cfg == null || Cfg.EnableCombatSpacing; } }
-        private static bool ShowMoraleBar { get { return Cfg == null || Cfg.ShowMoraleBar; } }
+        private static bool ShowMoraleBar { get { return Cfg != null && Cfg.ShowMoraleBar; } }
         private static bool PreferLongestMeleeWeapon { get { return Cfg == null || Cfg.PreferLongestMeleeWeapon; } }
         private static bool AggressiveShieldWallCombat { get { return Cfg == null || Cfg.AggressiveShieldWallCombat; } }
         private static bool EnableBattleWarcries { get { return Cfg == null || Cfg.EnableBattleWarcries; } }
         private static bool EnableAntiChargeWall { get { return Cfg == null || Cfg.EnableAntiChargeWall; } }
         private static bool EnableOrganicWaveFrontline { get { return Cfg == null || Cfg.EnableOrganicWaveFrontline; } }
-        private static float ChargeExhaustionMoraleShock { get { return Cfg != null ? Cfg.ChargeExhaustionMoraleShock : 0.6f; } }
+        private static float ChargeExhaustionMoraleShock { get { return Cfg != null ? Cfg.ChargeExhaustionMoraleShock : 1.0f; } }
 
         internal const byte WallStatusNeutral = 0;
         internal const byte WallStatusDisciplinedLine = 1;
@@ -1234,10 +1234,7 @@ namespace SolidWallCohesion
                                          curOrderEnum == MovementOrder.MovementOrderEnum.Retreat;
 
                 // Classify agent's live Wall Discipline status for v3.5 Anti-Charge Wall Superiority
-                // During active clash the wall organically waves, so cohesion requirement is relaxed (1 close ally + 4 support)
-                bool inClashNow = (Mission.CurrentTime - GetLastFormationMeleeContactTime(formation)) <= 5.0f;
-                int minClose = inClashNow ? 1 : 2;
-                int minSupport = inClashNow ? 4 : 5;
+                // Strictly require tight shoulder-to-shoulder formation even during clash so swarming troops lose the bonus!
                 byte wallStatus = WallStatusNeutral;
                 if (isField && EnableAntiChargeWall)
                 {
@@ -1249,8 +1246,8 @@ namespace SolidWallCohesion
                              !isLooseOrScatter &&
                              !farFromRegiment &&
                              formation.CountOfUnits >= 10 &&
-                             closeAllies >= minClose &&
-                             supportAllies >= minSupport)
+                             closeAllies >= 2 &&
+                             supportAllies >= 5)
                     {
                         ArrangementOrder.ArrangementOrderEnum arrEnum = formation.ArrangementOrder.OrderEnum;
                         if (arrEnum == ArrangementOrder.ArrangementOrderEnum.ShieldWall ||
@@ -1449,9 +1446,7 @@ namespace SolidWallCohesion
                 if (currentTarget != null && currentTarget.IsActive())
                 {
                     float targetDistSq = agent.Position.AsVec2.DistanceSquared(currentTarget.Position.AsVec2);
-                    bool inClashWave = EnableOrganicWaveFrontline &&
-                                       (Mission.CurrentTime - GetLastFormationMeleeContactTime(formation)) <= 4.5f;
-                    float maxLeashSq = inClashWave ? 56.25f : 20.25f; // 7.5m wave contour in active clash; strict 4.5m anti-bait before clash!
+                    float maxLeashSq = 17.64f; // Strict 4.2m anti-bait leash so Shield Wall troops never break ranks to chase!
                     if (farFromRegiment || targetDistSq > maxLeashSq)
                     {
                         agent.InvalidateTargetAgent();

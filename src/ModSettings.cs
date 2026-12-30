@@ -30,12 +30,12 @@ namespace SolidWallCohesion
 
         private bool _enableMod = true;
         private bool _enableRegroupPullBack = true;
-        private bool _enableWidthMatching = false;
+        private bool _enableWidthMatching = true;
         private bool _enableAIAutoShieldWall = true;
         private bool _enableOverwhelmRout = true;
         private bool _keepSplitRegimentsOnDelegate = true;
         private bool _enableCombatSpacing = true;
-        private bool _showMoraleBar = true;
+        private bool _showMoraleBar = false;
         private bool _shieldWallStayStill = true;
         private bool _aiInfantryAdvanceInsteadOfCharge = true;
         private bool _aiDepleteProjectilesFirst = true;
@@ -48,7 +48,7 @@ namespace SolidWallCohesion
         private int _wallFrontalDamageReduction = 30;
         private int _wallCounterDamageBonus = 30;
         private int _wallKnockbackChance = 40;
-        private float _chargeExhaustionMoraleShock = 0.6f;
+        private float _chargeExhaustionMoraleShock = 1.0f;
         private bool _enableAntiWrapWidthBrace = true;
         private bool _enableOrganicWaveFrontline = true;
         private bool _enableDisadvantageAntiBait = true;
@@ -86,7 +86,7 @@ namespace SolidWallCohesion
             set { if (_enableRegroupPullBack != value) { _enableRegroupPullBack = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyBool("Enable Width Matching", HintText = "Optional: AI infantry formations match opposing infantry line width (OFF by default to preserve RBM tactics).", Order = 2, RequireRestart = false)]
+        [SettingPropertyBool("Enable Width Matching", HintText = "AI infantry formations match opposing infantry line width (ON by default).", Order = 2, RequireRestart = false)]
         [SettingPropertyGroup("1. General", GroupOrder = 0)]
         public bool EnableWidthMatching
         {
@@ -195,12 +195,12 @@ namespace SolidWallCohesion
         {
             EnableMod = true;
             EnableRegroupPullBack = true;
-            EnableWidthMatching = false;
+            EnableWidthMatching = true;
             EnableAIAutoShieldWall = true;
             EnableOverwhelmRout = true;
             KeepSplitRegimentsOnDelegate = true;
             EnableCombatSpacing = true;
-            ShowMoraleBar = true;
+            ShowMoraleBar = false;
             ShieldWallStayStill = true;
             AIInfantryAdvanceInsteadOfCharge = true;
             AIDepleteProjectilesFirst = true;
@@ -229,7 +229,7 @@ namespace SolidWallCohesion
             WallFrontalDamageReduction = 30;
             WallCounterDamageBonus = 30;
             WallKnockbackChance = 40;
-            ChargeExhaustionMoraleShock = 0.6f;
+            ChargeExhaustionMoraleShock = 1.0f;
             EnableAntiWrapWidthBrace = true;
             EnableOrganicWaveFrontline = true;
             EnableDisadvantageAntiBait = true;
