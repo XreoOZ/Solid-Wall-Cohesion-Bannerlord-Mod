@@ -533,16 +533,17 @@ namespace SolidWallCohesion
             var units = form.UnitsWithoutLooseDetachedOnes;
             if (units == null || units.Count == 0)
             {
-                return Math.Min(maxSliderCap, 1.8f);
+                return Math.Min(maxSliderCap, 1.5f);
             }
 
-            int sampled = 0;
-            int spearCount = 0;
-            float spearReachSum = 0f;
-            float shortReachSum = 0f;
-            int shortCount = 0;
-
-            int step = Math.Max(1, units.Count / 24);
+            // Sample up to 32 active infantrymen and sort their longest pure-melee weapon reaches.
+            // Taking the 30th percentile guarantees >= 70% of a mixed-weapon regiment can physically strike:
+            //  - 100% 2.1m spears -> ~2.35m gap
+            //  - Mixed 1.6m spears + 2.3m pikes -> ~1.85m gap (both strike!)
+            //  - Mixed 50% spears + 50% 1.0m swords -> ~1.25m gap (both strike!)
+            //  - 1 spearman + 99 swordsmen -> ~1.20m gap (never locks out swordsmen!)
+            List<float> reaches = new List<float>(32);
+            int step = Math.Max(1, units.Count / 32);
             for (int i = 0; i < units.Count; i += step)
             {
                 Agent a = units[i] as Agent;
@@ -551,47 +552,58 @@ namespace SolidWallCohesion
                     continue;
                 }
 
-                float reach = GetBestOrWieldedMeleeReachMeters(a);
-                sampled++;
-                if (reach >= 1.50f)
-                {
-                    spearCount++;
-                    spearReachSum += reach;
-                }
-                else
-                {
-                    shortCount++;
-                    shortReachSum += reach;
-                }
+                reaches.Add(GetLongestPureMeleeReachMeters(a));
             }
 
-            if (sampled == 0)
+            if (reaches.Count == 0)
             {
-                return Math.Min(maxSliderCap, 1.8f);
+                return Math.Min(maxSliderCap, 1.5f);
             }
 
-            // If >= 40% of the regiment fights with spears/polearms -> hold spear reach (clamped by MCM slider)
-            if (spearCount * 100 >= sampled * 40)
-            {
-                float avgSpear = spearReachSum / spearCount;
-                float spearGap = Math.Min(maxSliderCap, avgSpear + 0.25f);
-                if (spearGap < 1.45f) spearGap = 1.45f;
-                return spearGap;
-            }
+            reaches.Sort();
+            int p30Index = (int)(reaches.Count * 0.30f);
+            if (p30Index < 0) p30Index = 0;
+            if (p30Index >= reaches.Count) p30Index = reaches.Count - 1;
 
-            // Short sword / axe regiment -> close enough that short weapons always strike cleanly
-            float avgShort = shortCount > 0 ? (shortReachSum / shortCount) : 1.0f;
-            float shortGap = avgShort + 0.15f;
-            if (shortGap < 0.95f) shortGap = 0.95f;
-            else if (shortGap > 1.25f) shortGap = 1.25f;
-            return Math.Min(maxSliderCap, shortGap);
+            float p30Reach = reaches[p30Index];
+            float gap = p30Reach + 0.25f;
+            if (gap < 0.95f) gap = 0.95f;
+            if (gap > maxSliderCap) gap = maxSliderCap;
+            return gap;
         }
 
-        private static float GetBestOrWieldedMeleeReachMeters(Agent agent)
+        private static float GetLongestPureMeleeReachMeters(Agent agent)
         {
             if (agent == null)
             {
-                return 1.0f;
+                return 0.95f;
+            }
+
+            int bestLen = 0;
+            if (agent.Equipment != null)
+            {
+                for (int s = (int)EquipmentIndex.Weapon0; s <= (int)EquipmentIndex.Weapon3; s++)
+                {
+                    MissionWeapon w = agent.Equipment[(EquipmentIndex)s];
+                    if (w.IsEmpty || w.Item == null || w.CurrentUsageItem == null)
+                    {
+                        continue;
+                    }
+                    if (IsRangedThrowableOrBannerItem(w.Item))
+                    {
+                        continue;
+                    }
+                    WeaponComponentData wd = w.CurrentUsageItem;
+                    if (wd.IsMeleeWeapon && !wd.IsShield && !wd.IsRangedWeapon && wd.WeaponLength > bestLen)
+                    {
+                        bestLen = wd.WeaponLength;
+                    }
+                }
+            }
+
+            if (bestLen > 0)
+            {
+                return bestLen / 100.0f;
             }
 
             MissionWeapon wielded = agent.WieldedWeapon;
@@ -600,32 +612,11 @@ namespace SolidWallCohesion
                 return wielded.CurrentUsageItem.WeaponLength / 100.0f;
             }
 
-            // If currently holding a javelin/thrown weapon, inspect melee slots for reach estimate
-            if (agent.Equipment != null)
-            {
-                int bestLen = 0;
-                for (int s = (int)EquipmentIndex.Weapon0; s <= (int)EquipmentIndex.Weapon3; s++)
-                {
-                    MissionWeapon w = agent.Equipment[(EquipmentIndex)s];
-                    if (!w.IsEmpty && w.CurrentUsageItem != null && w.CurrentUsageItem.IsMeleeWeapon && !w.CurrentUsageItem.IsShield && !w.CurrentUsageItem.IsRangedWeapon)
-                    {
-                        if (w.CurrentUsageItem.WeaponLength > bestLen)
-                        {
-                            bestLen = w.CurrentUsageItem.WeaponLength;
-                        }
-                    }
-                }
-                if (bestLen > 0)
-                {
-                    return bestLen / 100.0f;
-                }
-            }
-
-            return 1.0f;
+            return 0.95f;
         }
 
         // =====================================================================
-        // 2. SMART SPEAR/SWORD SWITCHING (HYSTERESIS + 4s COOLDOWN)
+        // 2. DISTANCE-ADAPTIVE MULTI-WEAPON SWITCHING (NO LOOP, NO MID-ANIMATION!)
         // =====================================================================
         private void UpdateSmartMeleeWeaponSelection()
         {
@@ -644,58 +635,58 @@ namespace SolidWallCohesion
                     continue;
                 }
 
-                // Never interrupt a soldier actively holding/aiming a thrown or ranged weapon
+                // Never interrupt an active attack, thrust, block, throw, or equip animation!
+                Agent.ActionCodeType upperAction = agent.GetCurrentActionType(1);
+                if (upperAction != Agent.ActionCodeType.Idle &&
+                    upperAction != Agent.ActionCodeType.Guard &&
+                    upperAction != Agent.ActionCodeType.Other)
+                {
+                    continue;
+                }
+
+                // Never interrupt a soldier holding a ranged/thrown weapon or banner
                 MissionWeapon wielded = agent.WieldedWeapon;
-                if (!wielded.IsEmpty && wielded.CurrentUsageItem != null && wielded.CurrentUsageItem.IsRangedWeapon)
+                if (wielded.IsEmpty || wielded.Item == null || wielded.CurrentUsageItem == null)
+                {
+                    continue;
+                }
+                if (IsRangedThrowableOrBannerItem(wielded.Item) || wielded.CurrentUsageItem.IsRangedWeapon || wielded.CurrentUsageItem.IsShield)
                 {
                     continue;
                 }
 
                 float lastSwitch;
-                if (_lastWeaponSwitchTime.TryGetValue(agent.Index, out lastSwitch) && (now - lastSwitch) < 4.0f)
+                if (_lastWeaponSwitchTime.TryGetValue(agent.Index, out lastSwitch) && (now - lastSwitch) < 5.0f)
                 {
                     continue;
                 }
 
-                EquipmentIndex longestSlot = EquipmentIndex.None;
-                int longestLen = 0;
-                EquipmentIndex shortSlot = EquipmentIndex.None;
-                int shortLen = int.MaxValue;
+                // Collect all pure melee weapons carried by this soldier (handles 2 spears, spear+sword, pike+spear+sword, etc.)
+                int meleeCount = 0;
+                EquipmentIndex currentSlot = agent.GetPrimaryWieldedItemIndex();
+                float currentLenM = wielded.CurrentUsageItem.WeaponLength / 100.0f;
+                bool currentIsPolearm = wielded.CurrentUsageItem.IsPolearm || currentLenM >= 1.50f;
 
                 for (int s = (int)EquipmentIndex.Weapon0; s <= (int)EquipmentIndex.Weapon3; s++)
                 {
-                    EquipmentIndex slot = (EquipmentIndex)s;
-                    MissionWeapon w = agent.Equipment[slot];
-                    if (w.IsEmpty || w.Item == null || w.CurrentUsageItem == null)
+                    MissionWeapon w = agent.Equipment[(EquipmentIndex)s];
+                    if (!w.IsEmpty && w.Item != null && w.CurrentUsageItem != null &&
+                        !IsRangedThrowableOrBannerItem(w.Item) &&
+                        w.CurrentUsageItem.IsMeleeWeapon && !w.CurrentUsageItem.IsShield && !w.CurrentUsageItem.IsRangedWeapon &&
+                        w.CurrentUsageItem.WeaponLength > 0)
                     {
-                        continue;
-                    }
-                    if (!w.CurrentUsageItem.IsMeleeWeapon || w.CurrentUsageItem.IsShield || w.CurrentUsageItem.IsRangedWeapon)
-                    {
-                        continue;
-                    }
-
-                    int len = w.CurrentUsageItem.WeaponLength;
-                    if (len > longestLen)
-                    {
-                        longestLen = len;
-                        longestSlot = slot;
-                    }
-                    if (len > 0 && len < shortLen)
-                    {
-                        shortLen = len;
-                        shortSlot = slot;
+                        meleeCount++;
                     }
                 }
 
-                if (longestSlot == EquipmentIndex.None || shortSlot == EquipmentIndex.None || longestSlot == shortSlot || (longestLen - shortLen) < 30)
+                if (meleeCount < 2)
                 {
                     continue;
                 }
 
                 Vec2 pos = agent.Position.AsVec2;
                 _nearbyBuffer.Clear();
-                Mission.GetNearbyEnemyAgents(pos, 5.0f, agent.Team, _nearbyBuffer);
+                Mission.GetNearbyEnemyAgents(pos, 5.5f, agent.Team, _nearbyBuffer);
 
                 float closestDistSq = float.MaxValue;
                 for (int j = 0; j < _nearbyBuffer.Count; j++)
@@ -717,19 +708,93 @@ namespace SolidWallCohesion
                 }
 
                 float dist = (float)Math.Sqrt(closestDistSq);
-                EquipmentIndex currentSlot = agent.GetPrimaryWieldedItemIndex();
 
-                if (dist >= 1.8f && currentSlot != longestSlot)
+                // Check if CURRENT weapon already fits this distance (with +/- 0.18m hysteresis -> ZERO oscillation loop!)
+                float curMinComfort = currentIsPolearm ? (currentLenM * 0.55f) : 0.0f;
+                float curMaxReach = currentLenM + 0.35f;
+                if (dist >= (curMinComfort - 0.18f) && dist <= (curMaxReach + 0.18f))
                 {
-                    agent.TryToWieldWeaponInSlot(longestSlot, Agent.WeaponWieldActionType.WithAnimation, false);
-                    _lastWeaponSwitchTime[agent.Index] = now;
+                    continue;
                 }
-                else if (dist < 1.35f && currentSlot == longestSlot)
+
+                // Current weapon is genuinely too short or too long/crowded for this enemy distance -> pick the best fitting melee slot!
+                EquipmentIndex bestSlot = EquipmentIndex.None;
+                float bestScore = -999f;
+
+                for (int s = (int)EquipmentIndex.Weapon0; s <= (int)EquipmentIndex.Weapon3; s++)
                 {
-                    agent.TryToWieldWeaponInSlot(shortSlot, Agent.WeaponWieldActionType.WithAnimation, false);
+                    EquipmentIndex slot = (EquipmentIndex)s;
+                    MissionWeapon w = agent.Equipment[slot];
+                    if (w.IsEmpty || w.Item == null || w.CurrentUsageItem == null || IsRangedThrowableOrBannerItem(w.Item))
+                    {
+                        continue;
+                    }
+                    WeaponComponentData wd = w.CurrentUsageItem;
+                    if (!wd.IsMeleeWeapon || wd.IsShield || wd.IsRangedWeapon || wd.WeaponLength <= 0)
+                    {
+                        continue;
+                    }
+
+                    float lenM = wd.WeaponLength / 100.0f;
+                    bool isPolearm = wd.IsPolearm || lenM >= 1.50f;
+                    float minComfort = isPolearm ? (lenM * 0.55f) : 0.0f;
+                    float maxReach = lenM + 0.35f;
+
+                    float score;
+                    if (dist >= minComfort && dist <= maxReach)
+                    {
+                        // Fits cleanly! Prefer longest comfortable weapon (gives reach advantage without crowding)
+                        score = 100.0f + lenM;
+                    }
+                    else if (dist < minComfort)
+                    {
+                        // Crowded (too long for close distance) -> penalize heavily
+                        score = 50.0f - (minComfort - dist) * 40.0f;
+                    }
+                    else
+                    {
+                        // Too short for enemy distance -> prefer whichever reaches closest
+                        score = 50.0f - (dist - maxReach) * 30.0f;
+                    }
+
+                    if (score > bestScore)
+                    {
+                        bestScore = score;
+                        bestSlot = slot;
+                    }
+                }
+
+                if (bestSlot != EquipmentIndex.None && bestSlot != currentSlot)
+                {
+                    agent.TryToWieldWeaponInSlot(bestSlot, Agent.WeaponWieldActionType.WithAnimation, false);
                     _lastWeaponSwitchTime[agent.Index] = now;
                 }
             }
+        }
+
+        private static bool IsRangedThrowableOrBannerItem(ItemObject item)
+        {
+            if (item == null || item.Weapons == null)
+            {
+                return false;
+            }
+            for (int i = 0; i < item.Weapons.Count; i++)
+            {
+                WeaponComponentData wd = item.Weapons[i];
+                if (wd == null)
+                {
+                    continue;
+                }
+                if (wd.IsRangedWeapon || wd.IsConsumable || wd.IsAmmo ||
+                    wd.WeaponClass == WeaponClass.Banner ||
+                    wd.WeaponClass == WeaponClass.Javelin ||
+                    wd.WeaponClass == WeaponClass.ThrowingAxe ||
+                    wd.WeaponClass == WeaponClass.ThrowingKnife)
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         // =====================================================================
