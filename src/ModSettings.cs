@@ -38,6 +38,8 @@ namespace SolidWallCohesion
         private bool _aiInfantryAdvanceInsteadOfCharge = true;
         private bool _aiDepleteProjectilesFirst = true;
         private bool _preferLongestMeleeWeapon = true;
+        private bool _aggressiveShieldWallCombat = true;
+        private bool _enableBattleWarcries = true;
 
         private float _closeCohesionRadius = 3.0f;
         private float _supportRadius = 10.0f;
@@ -144,12 +146,28 @@ namespace SolidWallCohesion
             set { if (_aiDepleteProjectilesFirst != value) { _aiDepleteProjectilesFirst = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyBool("AI Infantry Smart Spear/Sword Switch", HintText = "Uses longest melee weapon (spears/polearms) at 1.8m-5m, switches to shorter sword/axe below 1.35m with 4s anti-loop cooldown.", Order = 11, RequireRestart = false)]
+        [SettingPropertyBool("AI Infantry Smart Spear/Sword Switch", HintText = "Switches dynamically between long spears, medium spears, and short sidearms by enemy distance without interrupting animations.", Order = 11, RequireRestart = false)]
         [SettingPropertyGroup("1. General", GroupOrder = 0)]
         public bool PreferLongestMeleeWeapon
         {
             get { return _preferLongestMeleeWeapon; }
             set { if (_preferLongestMeleeWeapon != value) { _preferLongestMeleeWeapon = value; OnPropertyChanged(); } }
+        }
+
+        [SettingPropertyBool("Aggressive ShieldWall & Rank 2-3 Spears", HintText = "Raises Shield Wall melee attack intensity (fixes passive turtling) and lets Rank 2/3 long spears thrust over shoulders while holding rank.", Order = 12, RequireRestart = false)]
+        [SettingPropertyGroup("1. General", GroupOrder = 0)]
+        public bool AggressiveShieldWallCombat
+        {
+            get { return _aggressiveShieldWallCombat; }
+            set { if (_aggressiveShieldWallCombat != value) { _aggressiveShieldWallCombat = value; OnPropertyChanged(); } }
+        }
+
+        [SettingPropertyBool("Battle Warcries & Combat Shouts", HintText = "Plays built-in Bannerlord warcries and combat shouts when infantry walls advance into clash and fight face-to-face.", Order = 13, RequireRestart = false)]
+        [SettingPropertyGroup("1. General", GroupOrder = 0)]
+        public bool EnableBattleWarcries
+        {
+            get { return _enableBattleWarcries; }
+            set { if (_enableBattleWarcries != value) { _enableBattleWarcries = value; OnPropertyChanged(); } }
         }
 
         [SettingPropertyFloatingInteger("Close Cohesion Radius (m)", 1.5f, 6.0f, "0.0 'm'", HintText = "Shoulder-to-shoulder distance to nearest ally.", Order = 0, RequireRestart = false)]

@@ -33,6 +33,8 @@ namespace SolidWallCohesion
         private static bool EnableCombatSpacing { get { return Cfg == null || Cfg.EnableCombatSpacing; } }
         private static bool ShowMoraleBar { get { return Cfg == null || Cfg.ShowMoraleBar; } }
         private static bool PreferLongestMeleeWeapon { get { return Cfg == null || Cfg.PreferLongestMeleeWeapon; } }
+        private static bool AggressiveShieldWallCombat { get { return Cfg == null || Cfg.AggressiveShieldWallCombat; } }
+        private static bool EnableBattleWarcries { get { return Cfg == null || Cfg.EnableBattleWarcries; } }
 
         private static float CloseCohesionRadius { get { return Cfg != null ? Cfg.CloseCohesionRadius : 3.0f; } }
         private static float SupportRadius { get { return Cfg != null ? Cfg.SupportRadius : 10.0f; } }
@@ -63,6 +65,8 @@ namespace SolidWallCohesion
         private float _weaponSwitchTimer;
         private float _oddsTimer;
         private float _widthSyncTimer;
+        private float _warcryTimer;
+        private float _nextWarcryInterval = 1.6f;
         private bool _hasLoggedError;
         private OrderController _subscribedOrderController;
 
@@ -75,8 +79,11 @@ namespace SolidWallCohesion
         private readonly Dictionary<Formation, Agent> _formationAnchors = new Dictionary<Formation, Agent>();
         private readonly Dictionary<Formation, float> _lastWidthChangeTime = new Dictionary<Formation, float>();
         private readonly Dictionary<int, float> _lastWeaponSwitchTime = new Dictionary<int, float>();
+        private readonly Dictionary<int, float> _lastAgentWarcryTime = new Dictionary<int, float>();
+        private readonly HashSet<Formation> _formationClashRoared = new HashSet<Formation>();
         private readonly HashSet<Formation> _playerEngagingFormations = new HashSet<Formation>();
         private readonly Dictionary<Formation, WorldPosition> _playerEngageLastPos = new Dictionary<Formation, WorldPosition>();
+        private readonly Random _warcryRng = new Random();
 
         public override MissionBehaviorType BehaviorType
         {
@@ -293,6 +300,7 @@ namespace SolidWallCohesion
             if (affectedAgent != null)
             {
                 _lastWeaponSwitchTime.Remove(affectedAgent.Index);
+                _lastAgentWarcryTime.Remove(affectedAgent.Index);
             }
         }
 
@@ -304,11 +312,15 @@ namespace SolidWallCohesion
             _weaponSwitchTimer = 0f;
             _oddsTimer = 0f;
             _widthSyncTimer = 0f;
+            _warcryTimer = 0f;
+            _nextWarcryInterval = 1.6f;
             _hasLoggedError = false;
             _nearbyBuffer.Clear();
             _formationAnchors.Clear();
             _lastWidthChangeTime.Clear();
             _lastWeaponSwitchTime.Clear();
+            _lastAgentWarcryTime.Clear();
+            _formationClashRoared.Clear();
             _playerEngagingFormations.Clear();
             _playerEngageLastPos.Clear();
             CachedCombatGaps.Clear();
@@ -395,6 +407,17 @@ namespace SolidWallCohesion
                     }
                 }
 
+                _warcryTimer += dt;
+                if (_warcryTimer >= _nextWarcryInterval)
+                {
+                    _warcryTimer = 0f;
+                    _nextWarcryInterval = 1.3f + (float)_warcryRng.NextDouble() * 1.4f;
+                    if (EnableBattleWarcries)
+                    {
+                        UpdateBattleWarcries();
+                    }
+                }
+
                 if (ShowMoraleBar)
                 {
                     DrawMoraleBarHud();
@@ -462,6 +485,26 @@ namespace SolidWallCohesion
 
                 // Stop cleanly at weapon-reach distance IN FRONT of the enemy frontline (never walk through!)
                 Vec2 engageCenter = BehaviorSolidWallInfantry.ComputeEngagementCenter(enemyCenter, dir, enemyHalfExtent, myHalfDepth, combatGap);
+
+                // ONE-WAY ADVANCE / HOLD GROUND:
+                // Never backpedal player's Engage wall just because enemy pushed closer or charged into us!
+                float forwardDelta = Vec2.DotProduct(engageCenter - myCenter, dir);
+                if (forwardDelta <= 0f)
+                {
+                    WorldPosition curLast;
+                    bool hadLast = _playerEngageLastPos.TryGetValue(form, out curLast);
+                    if (!hadLast || !curLast.IsValid || Vec2.DotProduct(curLast.AsVec2 - myCenter, dir) < -0.5f)
+                    {
+                        WorldPosition holdWp = BehaviorSolidWallInfantry.MakeSafeWorldPosition(Mission.Scene, myCenter, form);
+                        if (holdWp.IsValid && holdWp.GetNavMesh() != UIntPtr.Zero)
+                        {
+                            form.SetMovementOrder(MovementOrder.MovementOrderMove(holdWp));
+                            form.SetFacingOrder(FacingOrder.FacingOrderLookAtDirection(dir));
+                            _playerEngageLastPos[form] = holdWp;
+                        }
+                    }
+                    continue;
+                }
 
                 WorldPosition lastWp;
                 bool hasLast = _playerEngageLastPos.TryGetValue(form, out lastWp);
@@ -536,13 +579,13 @@ namespace SolidWallCohesion
                 return Math.Min(maxSliderCap, 1.5f);
             }
 
-            // Sample up to 32 active infantrymen and sort their longest pure-melee weapon reaches.
-            // Taking the 30th percentile guarantees >= 70% of a mixed-weapon regiment can physically strike:
-            //  - 100% 2.1m spears -> ~2.35m gap
-            //  - Mixed 1.6m spears + 2.3m pikes -> ~1.85m gap (both strike!)
-            //  - Mixed 50% spears + 50% 1.0m swords -> ~1.25m gap (both strike!)
-            //  - 1 spearman + 99 swordsmen -> ~1.20m gap (never locks out swordsmen!)
-            List<float> reaches = new List<float>(32);
+            // Sample up to 32 active infantrymen and compute each unit's effective 1H/2H strike sweet-spot:
+            //  - Standard 2.1m spear gripped in shield wall strikes cleanly at ~1.71m center-to-center
+            //    (keeps ~0.9m visible open lane between shields, lets 100% of Rank 1 strike AND Rank 2 long spears thrust over shoulders!)
+            //  - 2.6m pike -> ~2.07m (Rank 1, 2, AND 3 all engage!)
+            //  - 1.0m sword -> ~1.00m
+            // Taking the 30th percentile guarantees >= 70% of any mixed-weapon regiment can physically strike!
+            List<float> strikeDists = new List<float>(32);
             int step = Math.Max(1, units.Count / 32);
             for (int i = 0; i < units.Count; i += step)
             {
@@ -552,21 +595,22 @@ namespace SolidWallCohesion
                     continue;
                 }
 
-                reaches.Add(GetLongestPureMeleeReachMeters(a));
+                float lenM = GetLongestPureMeleeReachMeters(a);
+                float effectiveDist = lenM >= 1.50f ? (lenM * 0.72f + 0.20f) : (lenM * 0.85f + 0.15f);
+                strikeDists.Add(effectiveDist);
             }
 
-            if (reaches.Count == 0)
+            if (strikeDists.Count == 0)
             {
-                return Math.Min(maxSliderCap, 1.5f);
+                return Math.Min(maxSliderCap, 1.45f);
             }
 
-            reaches.Sort();
-            int p30Index = (int)(reaches.Count * 0.30f);
+            strikeDists.Sort();
+            int p30Index = (int)(strikeDists.Count * 0.30f);
             if (p30Index < 0) p30Index = 0;
-            if (p30Index >= reaches.Count) p30Index = reaches.Count - 1;
+            if (p30Index >= strikeDists.Count) p30Index = strikeDists.Count - 1;
 
-            float p30Reach = reaches[p30Index];
-            float gap = p30Reach + 0.25f;
+            float gap = strikeDists[p30Index];
             if (gap < 0.95f) gap = 0.95f;
             if (gap > maxSliderCap) gap = maxSliderCap;
             return gap;
@@ -769,6 +813,12 @@ namespace SolidWallCohesion
                     agent.TryToWieldWeaponInSlot(bestSlot, Agent.WeaponWieldActionType.WithAnimation, false);
                     _lastWeaponSwitchTime[agent.Index] = now;
                 }
+
+                // Keep Rank 1/2/3 melee aggression curve synced with current weapon reach
+                if (AggressiveShieldWallCombat && agent.HumanAIComponent != null)
+                {
+                    ShieldWallRankSpearAggressionPatch.ApplyShieldWallMeleeCurve(agent, agent.HumanAIComponent);
+                }
             }
         }
 
@@ -878,7 +928,18 @@ namespace SolidWallCohesion
                     }
                 }
 
-                if (!isField || !EnableRegroupPullBack || isLooseOrScatter)
+                if (!isField || isLooseOrScatter)
+                {
+                    continue;
+                }
+
+                // Keep Rank 1/2/3 melee aggression curve active for all infantry in ShieldWall/Line (even 1-weapon pikemen!)
+                if (AggressiveShieldWallCombat && agent.HumanAIComponent != null)
+                {
+                    ShieldWallRankSpearAggressionPatch.ApplyShieldWallMeleeCurve(agent, agent.HumanAIComponent);
+                }
+
+                if (!EnableRegroupPullBack)
                 {
                     continue;
                 }
@@ -1193,6 +1254,136 @@ namespace SolidWallCohesion
             }
 
             return bestForm;
+        }
+
+        // =====================================================================
+        // 5B. BUILT-IN BATTLE WARCRIES & SHIELD-WALL CLASH SHOUTS
+        // =====================================================================
+        private void UpdateBattleWarcries()
+        {
+            if (Mission == null || Mission.Teams == null)
+            {
+                return;
+            }
+
+            float now = Mission.CurrentTime;
+            var teams = Mission.Teams;
+
+            for (int t = 0; t < teams.Count; t++)
+            {
+                Team team = teams[t];
+                if (team == null || !team.IsValid || team.FormationsIncludingEmpty == null)
+                {
+                    continue;
+                }
+
+                var forms = team.FormationsIncludingEmpty;
+                for (int f = 0; f < forms.Count; f++)
+                {
+                    Formation form = forms[f];
+                    if (form == null || form.CountOfUnits < 8 || form.QuerySystem == null || !form.QuerySystem.IsInfantryFormation)
+                    {
+                        continue;
+                    }
+
+                    Formation enemy = BehaviorSolidWallInfantry.FindPrimaryEnemyFormation(form);
+                    if (enemy == null || enemy.CountOfUnits == 0)
+                    {
+                        continue;
+                    }
+
+                    Vec2 myCenter = form.CachedAveragePosition;
+                    Vec2 enemyCenter = enemy.CachedAveragePosition;
+                    Vec2 toEnemy = enemyCenter - myCenter;
+                    float dist = toEnemy.Length;
+                    if (dist <= 0.05f)
+                    {
+                        continue;
+                    }
+
+                    Vec2 dir = toEnemy / dist;
+                    float myHalf = Math.Max(0.8f, Math.Min(6.0f, form.Depth * 0.5f));
+                    float enemyHalf = BehaviorSolidWallInfantry.ComputeDirectionalHalfExtent(enemy, dir);
+                    float edgeGap = Math.Max(0f, dist - myHalf - enemyHalf);
+
+                    // 1. Big initial warcry wave when closing into clash (<= 20m)
+                    if (edgeGap <= 20.0f && !_formationClashRoared.Contains(form))
+                    {
+                        _formationClashRoared.Add(form);
+                        TriggerFormationWarcries(form, 6 + _warcryRng.Next(5), now, true);
+                        continue;
+                    }
+
+                    // Reset clash roar if disengaged far (> 45m)
+                    if (edgeGap > 45.0f && _formationClashRoared.Contains(form))
+                    {
+                        _formationClashRoared.Remove(form);
+                        continue;
+                    }
+
+                    // 2. Continuous organic battle shouts & roars while two walls face off / fight (<= 11m)
+                    if (edgeGap <= 11.0f)
+                    {
+                        int speakers = 2 + _warcryRng.Next(4); // 2-5 staggered shouts per wall
+                        TriggerFormationWarcries(form, speakers, now, false);
+                    }
+                }
+            }
+        }
+
+        private void TriggerFormationWarcries(Formation form, int maxSpeakers, float now, bool isOpeningRoar)
+        {
+            var units = form.UnitsWithoutLooseDetachedOnes;
+            if (units == null || units.Count == 0)
+            {
+                return;
+            }
+
+            int total = units.Count;
+            int spoken = 0;
+            int attempts = Math.Min(total, maxSpeakers * 5);
+
+            for (int a = 0; a < attempts && spoken < maxSpeakers; a++)
+            {
+                int idx = _warcryRng.Next(total);
+                Agent agent = units[idx] as Agent;
+                if (agent == null || !agent.IsActive() || !agent.IsHuman || agent.IsMainAgent)
+                {
+                    continue;
+                }
+
+                CommonAIComponent ai = agent.CommonAIComponent;
+                if (ai != null && (ai.IsRetreating || ai.IsPanicked))
+                {
+                    continue;
+                }
+
+                float lastCry;
+                if (_lastAgentWarcryTime.TryGetValue(agent.Index, out lastCry) && (now - lastCry) < 7.5f)
+                {
+                    continue;
+                }
+
+                SkinVoiceManager.SkinVoiceType voice;
+                if (isOpeningRoar)
+                {
+                    voice = _warcryRng.Next(100) < 75 ? SkinVoiceManager.VoiceType.Yell : SkinVoiceManager.VoiceType.Charge;
+                }
+                else
+                {
+                    int roll = _warcryRng.Next(100);
+                    if (roll < 50) voice = SkinVoiceManager.VoiceType.Yell;
+                    else if (roll < 68) voice = SkinVoiceManager.VoiceType.MpAttack;
+                    else if (roll < 82) voice = SkinVoiceManager.VoiceType.Charge;
+                    else if (roll < 92 && SkinVoiceManager.VoiceType.MpBarks != null && SkinVoiceManager.VoiceType.MpBarks.Length > 0)
+                        voice = SkinVoiceManager.VoiceType.MpBarks[_warcryRng.Next(SkinVoiceManager.VoiceType.MpBarks.Length)];
+                    else voice = SkinVoiceManager.VoiceType.Grunt;
+                }
+
+                agent.MakeVoice(voice, SkinVoiceManager.CombatVoiceNetworkPredictionType.NoPrediction);
+                _lastAgentWarcryTime[agent.Index] = now;
+                spoken++;
+            }
         }
 
         // =====================================================================

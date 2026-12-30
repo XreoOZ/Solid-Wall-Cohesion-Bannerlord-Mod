@@ -391,6 +391,38 @@ namespace SolidWallCohesion
             }
 
             Vec2 finalEngage2D = ComputeEngagementCenter(enemyCenter, dirToEnemy, enemyHalfExtent, myHalfDepth, combatGap);
+
+            // ONE-WAY ADVANCE / STAND YOUR GROUND:
+            // Never backpedal / "give in" just because the enemy pushed closer or charged into us!
+            // Advance forward ONLY when there is open space beyond combatGap (e.g. enemy fell back or front rank thinned).
+            float forwardDelta = Vec2.DotProduct(finalEngage2D - myCenter, dirToEnemy);
+            if (forwardDelta <= 0f)
+            {
+                // Enemy is already at or inside combatGap -> HOLD CURRENT GROUND firmly!
+                // Only adjust laterally if enemy shifted far sideways (> 3.0m), never step backward.
+                Vec2 holdGround2D = finalEngage2D - dirToEnemy * forwardDelta;
+                if (!_lastCommittedMovePos.IsValid)
+                {
+                    _lastCommittedMovePos = MakeSafeWorldPosition(Mission.Current.Scene, myCenter, Formation);
+                }
+                else
+                {
+                    // Check if previously committed pos would drag us backward relative to current ground
+                    float committedForward = Vec2.DotProduct(_lastCommittedMovePos.AsVec2 - myCenter, dirToEnemy);
+                    if (committedForward < -0.5f)
+                    {
+                        _lastCommittedMovePos = MakeSafeWorldPosition(Mission.Current.Scene, myCenter, Formation);
+                    }
+                    else if (_lastCommittedMovePos.AsVec2.DistanceSquared(holdGround2D) > 9.0f) // > 3.0m lateral shift
+                    {
+                        _lastCommittedMovePos = MakeSafeWorldPosition(Mission.Current.Scene, holdGround2D, Formation);
+                    }
+                }
+                CurrentOrder = MovementOrder.MovementOrderMove(_lastCommittedMovePos);
+                CurrentFacingOrder = FacingOrder.FacingOrderLookAtDirection(dirToEnemy);
+                return;
+            }
+
             CommitMoveWithDeadband(finalEngage2D, dirToEnemy);
         }
 

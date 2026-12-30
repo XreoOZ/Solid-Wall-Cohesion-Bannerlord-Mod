@@ -423,7 +423,171 @@ namespace SolidWallCohesion
     }
 
     // =========================================================================
-    // 3. ORDER OF BATTLE NUMERIC INPUT (REPLACES SLIPPERY SLIDER)
+    // 3. SHIELD WALL COMBAT INTENSITY & RANK 2/3 SPEAR THRUSTING (AFTER RBM!)
+    // =========================================================================
+    [HarmonyPatch(typeof(AgentStatCalculateModel))]
+    internal static class AggressiveShieldWallStatsPatch
+    {
+        [HarmonyPostfix]
+        [HarmonyPatch("SetAiRelatedProperties")]
+        [HarmonyPriority(Priority.Last)]
+        private static void Postfix(
+            Agent agent,
+            AgentDrivenProperties agentDrivenProperties,
+            WeaponComponentData equippedItem,
+            WeaponComponentData secondaryItem)
+        {
+            try
+            {
+                if (agent == null || agentDrivenProperties == null || !agent.IsHuman || agent.HasMount || agent.IsRangedCached)
+                {
+                    return;
+                }
+
+                ModSettings cfg = ModSettings.Instance;
+                if (cfg != null && (!cfg.EnableMod || !cfg.AggressiveShieldWallCombat))
+                {
+                    return;
+                }
+
+                Mission mission = Mission.Current;
+                if (mission == null || mission.Mode != MissionMode.Battle)
+                {
+                    return;
+                }
+
+                // Counter RBM's overly passive 0.15 attack / 1.00 shield-turtle stats so Rank 1/2/3 infantry actively strike!
+                if (agentDrivenProperties.AIAttackOnDecideChance < 0.65f)
+                {
+                    agentDrivenProperties.AIAttackOnDecideChance = 0.65f;
+                }
+                if (agentDrivenProperties.AIDecideOnAttackChance < 0.72f)
+                {
+                    agentDrivenProperties.AIDecideOnAttackChance = 0.72f;
+                }
+                if (agentDrivenProperties.AIAttackOnParryChance < 0.55f)
+                {
+                    agentDrivenProperties.AIAttackOnParryChance = 0.55f;
+                }
+                if (agentDrivenProperties.AiDefendWithShieldDecisionChanceValue > 0.72f)
+                {
+                    agentDrivenProperties.AiDefendWithShieldDecisionChanceValue = 0.72f;
+                }
+                if (agentDrivenProperties.AiAttackingShieldDefenseChance > 0.70f)
+                {
+                    agentDrivenProperties.AiAttackingShieldDefenseChance = 0.70f;
+                }
+                if (agentDrivenProperties.AIHoldingReadyMaxDuration > 0.45f)
+                {
+                    agentDrivenProperties.AIHoldingReadyMaxDuration = 0.45f;
+                }
+                if (agentDrivenProperties.AiAttackCalculationMaxTimeFactor > 0.35f)
+                {
+                    agentDrivenProperties.AiAttackCalculationMaxTimeFactor = 0.35f;
+                }
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(HumanAIComponent))]
+    internal static class ShieldWallRankSpearAggressionPatch
+    {
+        private static readonly FieldInfo AgentField =
+            typeof(AgentComponent).GetField("Agent", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        private static readonly FieldInfo MovementOrderField =
+            typeof(Formation).GetField("_movementOrder", BindingFlags.Instance | BindingFlags.NonPublic);
+
+        [HarmonyPostfix]
+        [HarmonyPatch("SetBehaviorValueSet")]
+        [HarmonyPriority(Priority.Last)]
+        private static void Postfix(HumanAIComponent __instance, HumanAIComponent.BehaviorValueSet behaviorValueSet)
+        {
+            try
+            {
+                if (__instance == null || AgentField == null)
+                {
+                    return;
+                }
+
+                ModSettings cfg = ModSettings.Instance;
+                if (cfg != null && (!cfg.EnableMod || !cfg.AggressiveShieldWallCombat))
+                {
+                    return;
+                }
+
+                Mission mission = Mission.Current;
+                if (mission == null || !mission.IsFieldBattle || !mission.IsDeploymentFinished)
+                {
+                    return;
+                }
+
+                Agent agent = AgentField.GetValue(__instance) as Agent;
+                ApplyShieldWallMeleeCurve(agent, __instance);
+            }
+            catch
+            {
+            }
+        }
+
+        internal static void ApplyShieldWallMeleeCurve(Agent agent, HumanAIComponent hac)
+        {
+            if (agent == null || hac == null || !agent.IsActive() || !agent.IsHuman || agent.HasMount || agent.IsRangedCached)
+            {
+                return;
+            }
+
+            Formation form = agent.Formation;
+            if (form == null || form.QuerySystem == null || !form.QuerySystem.IsInfantryFormation)
+            {
+                return;
+            }
+
+            // Do not override melee aggression during FallBack or Retreat so units disengage cleanly
+            if (MovementOrderField != null)
+            {
+                object moVal = MovementOrderField.GetValue(form);
+                if (moVal is MovementOrder)
+                {
+                    MovementOrder.MovementOrderEnum ord = ((MovementOrder)moVal).OrderEnum;
+                    if (ord == MovementOrder.MovementOrderEnum.FallBack || ord == MovementOrder.MovementOrderEnum.Retreat)
+                    {
+                        return;
+                    }
+                }
+            }
+
+            ArrangementOrder.ArrangementOrderEnum arr = form.ArrangementOrder.OrderEnum;
+            if (arr != ArrangementOrder.ArrangementOrderEnum.ShieldWall &&
+                arr != ArrangementOrder.ArrangementOrderEnum.Line &&
+                arr != ArrangementOrder.ArrangementOrderEnum.Square &&
+                arr != ArrangementOrder.ArrangementOrderEnum.Circle)
+            {
+                return;
+            }
+
+            // Compute this soldier's actual melee reach so Rank 1, Rank 2 (long spear), and Rank 3 (pike)
+            // all prioritize Melee aggressively when an enemy is within strike reach, while staying strictly in rank beyond it!
+            float reachM = 1.15f;
+            MissionWeapon wielded = agent.WieldedWeapon;
+            if (!wielded.IsEmpty && wielded.CurrentUsageItem != null && wielded.CurrentUsageItem.IsMeleeWeapon && wielded.CurrentUsageItem.WeaponLength > 0)
+            {
+                reachM = wielded.CurrentUsageItem.WeaponLength / 100.0f;
+            }
+
+            float innerReach = Math.Max(1.65f, reachM + 0.55f);
+            float outerCutoff = innerReach + 0.90f;
+
+            // High Melee priority inside weapon reach (beats GoToPos so Rank 1/2/3 thrust from where they stand!),
+            // sharp drop to 0.05 beyond outerCutoff so nobody breaks out of Shield Wall to chase distant enemies!
+            hac.OverrideBehaviorParams(HumanAIComponent.AISimpleBehaviorKind.Melee, 9.0f, innerReach, 7.0f, outerCutoff, 0.05f);
+        }
+    }
+
+    // =========================================================================
+    // 4. ORDER OF BATTLE NUMERIC INPUT (REPLACES SLIPPERY SLIDER)
     // =========================================================================
     [HarmonyPatch(typeof(OrderOfBattleFormationClassVM))]
     internal static class OrderOfBattleNumericInputPatch
