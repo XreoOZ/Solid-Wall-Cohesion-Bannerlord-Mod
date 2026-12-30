@@ -1,4 +1,5 @@
 using System;
+using Newtonsoft.Json;
 using MCM.Abstractions.Attributes;
 using MCM.Abstractions.Attributes.v2;
 using MCM.Abstractions.Base.Global;
@@ -181,11 +182,13 @@ namespace SolidWallCohesion
             set { if (_enableBattleWarcries != value) { _enableBattleWarcries = value; OnPropertyChanged(); } }
         }
 
+        [JsonIgnore]
         [SettingPropertyButton("Reset All Settings to Default", Content = "Reset Defaults", Order = 14, RequireRestart = false, HintText = "Resets every slider and toggle back to the latest recommended default values.")]
         [SettingPropertyGroup("1. General", GroupOrder = 0)]
         public Action ResetToDefaults
         {
             get { return PerformResetToDefaults; }
+            set { }
         }
 
         private void PerformResetToDefaults()
