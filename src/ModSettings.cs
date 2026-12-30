@@ -28,7 +28,7 @@ namespace SolidWallCohesion
 
         private bool _enableMod = true;
         private bool _enableRegroupPullBack = true;
-        private bool _enableWidthMatching = false;
+        private bool _enableWidthMatching = true;
         private bool _enableAIAutoShieldWall = true;
         private bool _enableOverwhelmRout = true;
         private bool _keepSplitRegimentsOnDelegate = true;
@@ -36,6 +36,8 @@ namespace SolidWallCohesion
         private bool _showMoraleBar = true;
         private bool _shieldWallStayStill = true;
         private bool _aiInfantryAdvanceInsteadOfCharge = true;
+        private bool _keepTwoHandedInfantryInRearRanks = true;
+        private bool _preferLongestMeleeWeapon = true;
 
         private float _closeCohesionRadius = 3.0f;
         private float _gangRadius = 5.0f;
@@ -135,6 +137,22 @@ namespace SolidWallCohesion
             set { if (_aiInfantryAdvanceInsteadOfCharge != value) { _aiInfantryAdvanceInsteadOfCharge = value; OnPropertyChanged(); } }
         }
 
+        [SettingPropertyBool("Keep Two-Handed Infantry in Rear Ranks", HintText = "Prevents mixed two-handed infantry formations from switching into Shield Wall. No scripted rank movement is used.", Order = 10, RequireRestart = false)]
+        [SettingPropertyGroup("1. General", GroupOrder = 0)]
+        public bool KeepTwoHandedInfantryInRearRanks
+        {
+            get { return _keepTwoHandedInfantryInRearRanks; }
+            set { if (_keepTwoHandedInfantryInRearRanks != value) { _keepTwoHandedInfantryInRearRanks = value; OnPropertyChanged(); } }
+        }
+
+        [SettingPropertyBool("AI Infantry Prefer Longest Melee Weapon", HintText = "AI infantry exhaust all throwable weapons by formation, then prefer the longest available melee weapon, such as spears and polearms.", Order = 11, RequireRestart = false)]
+        [SettingPropertyGroup("1. General", GroupOrder = 0)]
+        public bool PreferLongestMeleeWeapon
+        {
+            get { return _preferLongestMeleeWeapon; }
+            set { if (_preferLongestMeleeWeapon != value) { _preferLongestMeleeWeapon = value; OnPropertyChanged(); } }
+        }
+
         [SettingPropertyFloatingInteger("Close Cohesion Radius (m)", 1.5f, 6.0f, "0.0 'm'", HintText = "Shoulder-to-shoulder distance to nearest ally.", Order = 0, RequireRestart = false)]
         [SettingPropertyGroup("2. Cohesion & Regiment", GroupOrder = 1)]
         public float CloseCohesionRadius
@@ -231,7 +249,7 @@ namespace SolidWallCohesion
             set { if (_widthMatchDepthFactor != value) { _widthMatchDepthFactor = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyFloatingInteger("Min Combat / Spear Spacing (m)", 1.0f, 5.0f, "0.0 'm'", HintText = "Center-to-center distance kept from enemies (2.5m = balanced spear wall gap).", Order = 1, RequireRestart = false)]
+        [SettingPropertyFloatingInteger("Base Combat / Spear Spacing (m)", 1.0f, 5.0f, "0.0 'm'", HintText = "Base center-to-center spacing. Actual distance is scaled by each unit's and the enemy's weapon reach.", Order = 1, RequireRestart = false)]
         [SettingPropertyGroup("4. Width Matching", GroupOrder = 3)]
         public float MinCombatSpacing
         {

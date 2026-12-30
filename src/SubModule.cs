@@ -4,6 +4,7 @@ using System.IO;
 using System.Reflection;
 using HarmonyLib;
 using TaleWorlds.Core;
+using TaleWorlds.Library;
 using TaleWorlds.MountAndBlade;
 using TaleWorlds.MountAndBlade.ViewModelCollection.OrderOfBattle;
 
@@ -12,9 +13,7 @@ namespace SolidWallCohesion
     public class SubModule : MBSubModuleBase
     {
         internal static readonly string DebugLogPath =
-            @"D:\SteamLibrary\steamapps\common\Mount & Blade II Bannerlord\Modules\SolidWallCohesion\debug.log";
-
-        private static Harmony _harmony;
+            Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Modules", "SolidWallCohesion", "debug.log");
 
         internal static void Log(string msg)
         {
@@ -30,24 +29,12 @@ namespace SolidWallCohesion
         protected override void OnSubModuleLoad()
         {
             base.OnSubModuleLoad();
-            try
-            {
-                _harmony = new Harmony("com.xreooz.solidwallcohesion");
-                _harmony.PatchAll(typeof(SubModule).Assembly);
-            }
-            catch (Exception ex)
-            {
-                Log("Harmony patch error: " + ex);
-            }
+            Log("UNSTABLE: all runtime Harmony patches disabled for crash isolation");
         }
 
         public override void OnMissionBehaviorInitialize(Mission mission)
         {
             base.OnMissionBehaviorInitialize(mission);
-            if (mission != null && mission.CombatType == Mission.MissionCombatType.Combat)
-            {
-                mission.AddMissionBehavior(new SolidWallCohesionBehavior());
-            }
         }
     }
 
@@ -68,12 +55,12 @@ namespace SolidWallCohesion
         [HarmonyPatch("ConsolidateFormations")]
         private static bool ConsolidateFormationsPrefix(
             TacticComponent __instance,
-            List<Formation> formationsToBeConsolidated,
+            List<Formation> __0,
             ref List<Formation> __result)
         {
             if (__instance != null && ShouldPreservePlayerFormations(__instance.Team))
             {
-                __result = formationsToBeConsolidated;
+                __result = __0;
                 return false;
             }
             return true;
@@ -131,9 +118,9 @@ namespace SolidWallCohesion
         [HarmonyPatch("TransferUnitsAux")]
         private static bool TransferUnitsAuxPrefix(
             Formation __instance,
-            bool isPlayerOrder)
+            bool __2)
         {
-            if (!isPlayerOrder &&
+            if (!__2 &&
                 __instance != null &&
                 KeepSplitFormationsTacticPatches.ShouldPreservePlayerFormations(__instance.Team) &&
                 Mission.Current != null &&
@@ -164,7 +151,7 @@ namespace SolidWallCohesion
     {
         [HarmonyPrefix]
         [HarmonyPatch("SetMovementOrder")]
-        private static void SetMovementOrderPrefix(Formation __instance, ref MovementOrder input)
+        private static void SetMovementOrderPrefix(Formation __instance, ref MovementOrder __0)
         {
             var cfg = ModSettings.Instance;
             if (cfg != null && (!cfg.EnableMod || !cfg.AIInfantryAdvanceInsteadOfCharge))
@@ -182,18 +169,77 @@ namespace SolidWallCohesion
                 return;
             }
 
-            if (input.OrderEnum == MovementOrder.MovementOrderEnum.FallBack)
+            if (__0.OrderEnum == MovementOrder.MovementOrderEnum.FallBack)
             {
                 __instance.SetFacingOrder(FacingOrder.FacingOrderLookAtEnemy);
                 return;
             }
 
             if (__instance.IsAIControlled &&
-                (input.OrderEnum == MovementOrder.MovementOrderEnum.Charge ||
-                 input.OrderEnum == MovementOrder.MovementOrderEnum.ChargeToTarget))
+                (__0.OrderEnum == MovementOrder.MovementOrderEnum.Charge ||
+                 __0.OrderEnum == MovementOrder.MovementOrderEnum.ChargeToTarget))
             {
-                input = MovementOrder.MovementOrderAdvance;
+                if (!HasInfantryAdvantage(__instance))
+                {
+                    __0 = __instance.Team != null &&
+                        __instance.Team.IsPlayerTeam
+                        ? MovementOrder.MovementOrderAdvance
+                        : MovementOrder.MovementOrderRetreat;
+                }
             }
+        }
+
+        private static bool HasInfantryAdvantage(Formation formation)
+        {
+            if (formation == null || formation.Team == null || Mission.Current == null)
+            {
+                return false;
+            }
+
+            Vec2 position = formation.QuerySystem != null
+                ? formation.QuerySystem.AverageAllyPosition
+                : formation.CurrentPosition;
+            int ownCount = formation.CountOfUnits;
+            int enemyCount = 0;
+            var teams = Mission.Current.Teams;
+            if (teams == null)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < teams.Count; i++)
+            {
+                Team team = teams[i];
+                if (team == null || !team.IsValid || team.Side == formation.Team.Side)
+                {
+                    continue;
+                }
+                var formations = team.FormationsIncludingEmpty;
+                if (formations == null)
+                {
+                    continue;
+                }
+
+                for (int f = 0; f < formations.Count; f++)
+                {
+                    Formation enemyFormation = formations[f];
+                    if (enemyFormation == null ||
+                        enemyFormation.CountOfUnits <= 0 ||
+                        enemyFormation.QuerySystem == null ||
+                        !enemyFormation.QuerySystem.IsInfantryFormation)
+                    {
+                        continue;
+                    }
+
+                    Vec2 enemyPosition = enemyFormation.QuerySystem.AverageAllyPosition;
+                    if (position.DistanceSquared(enemyPosition) <= 625f)
+                    {
+                        enemyCount += enemyFormation.CountOfUnits;
+                    }
+                }
+            }
+
+            return ownCount >= 10 && enemyCount > 0 && ownCount >= enemyCount * 1.15f;
         }
     }
 
@@ -220,20 +266,20 @@ namespace SolidWallCohesion
 
         [HarmonyPostfix]
         [HarmonyPatch("set_TroopCountText")]
-        private static void SetTroopCountTextPostfix(OrderOfBattleFormationClassVM __instance, string value)
+        private static void SetTroopCountTextPostfix(OrderOfBattleFormationClassVM __instance, string __0)
         {
             if (_isInternalTextUpdate || __instance == null || !__instance.IsAdjustable || __instance.IsLocked)
             {
                 return;
             }
 
-            if (string.IsNullOrWhiteSpace(value) || Mission.Current == null || Mission.Current.PlayerTeam == null)
+            if (string.IsNullOrWhiteSpace(__0) || Mission.Current == null || Mission.Current.PlayerTeam == null)
             {
                 return;
             }
 
             // Parse leading integer typed by user (e.g. "60" or "60 / 299" -> 60)
-            string trimmed = value.Trim();
+            string trimmed = __0.Trim();
             int slashIdx = trimmed.IndexOf('/');
             if (slashIdx >= 0)
             {
