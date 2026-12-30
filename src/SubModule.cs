@@ -457,33 +457,33 @@ namespace SolidWallCohesion
                 }
 
                 // Counter RBM's overly passive 0.15 attack / 1.00 shield-turtle stats so Rank 1/2/3 infantry actively strike!
-                if (agentDrivenProperties.AIAttackOnDecideChance < 0.65f)
+                if (agentDrivenProperties.AIAttackOnDecideChance < 0.72f)
                 {
-                    agentDrivenProperties.AIAttackOnDecideChance = 0.65f;
+                    agentDrivenProperties.AIAttackOnDecideChance = 0.72f;
                 }
-                if (agentDrivenProperties.AIDecideOnAttackChance < 0.72f)
+                if (agentDrivenProperties.AIDecideOnAttackChance < 0.78f)
                 {
-                    agentDrivenProperties.AIDecideOnAttackChance = 0.72f;
+                    agentDrivenProperties.AIDecideOnAttackChance = 0.78f;
                 }
-                if (agentDrivenProperties.AIAttackOnParryChance < 0.55f)
+                if (agentDrivenProperties.AIAttackOnParryChance < 0.65f)
                 {
-                    agentDrivenProperties.AIAttackOnParryChance = 0.55f;
+                    agentDrivenProperties.AIAttackOnParryChance = 0.65f;
                 }
-                if (agentDrivenProperties.AiDefendWithShieldDecisionChanceValue > 0.72f)
+                if (agentDrivenProperties.AiDefendWithShieldDecisionChanceValue > 0.65f)
                 {
-                    agentDrivenProperties.AiDefendWithShieldDecisionChanceValue = 0.72f;
+                    agentDrivenProperties.AiDefendWithShieldDecisionChanceValue = 0.65f;
                 }
-                if (agentDrivenProperties.AiAttackingShieldDefenseChance > 0.70f)
+                if (agentDrivenProperties.AiAttackingShieldDefenseChance > 0.62f)
                 {
-                    agentDrivenProperties.AiAttackingShieldDefenseChance = 0.70f;
+                    agentDrivenProperties.AiAttackingShieldDefenseChance = 0.62f;
                 }
-                if (agentDrivenProperties.AIHoldingReadyMaxDuration > 0.45f)
+                if (agentDrivenProperties.AIHoldingReadyMaxDuration > 0.35f)
                 {
-                    agentDrivenProperties.AIHoldingReadyMaxDuration = 0.45f;
+                    agentDrivenProperties.AIHoldingReadyMaxDuration = 0.35f;
                 }
-                if (agentDrivenProperties.AiAttackCalculationMaxTimeFactor > 0.35f)
+                if (agentDrivenProperties.AiAttackCalculationMaxTimeFactor > 0.28f)
                 {
-                    agentDrivenProperties.AiAttackCalculationMaxTimeFactor = 0.35f;
+                    agentDrivenProperties.AiAttackCalculationMaxTimeFactor = 0.28f;
                 }
             }
             catch
@@ -577,12 +577,84 @@ namespace SolidWallCohesion
                 reachM = wielded.CurrentUsageItem.WeaponLength / 100.0f;
             }
 
-            float innerReach = Math.Max(1.65f, reachM + 0.55f);
-            float outerCutoff = innerReach + 0.90f;
+            float innerReach = Math.Max(1.85f, reachM + 0.65f);
+            float outerCutoff = innerReach + 0.85f;
 
-            // High Melee priority inside weapon reach (beats GoToPos so Rank 1/2/3 thrust from where they stand!),
-            // sharp drop to 0.05 beyond outerCutoff so nobody breaks out of Shield Wall to chase distant enemies!
-            hac.OverrideBehaviorParams(HumanAIComponent.AISimpleBehaviorKind.Melee, 9.0f, innerReach, 7.0f, outerCutoff, 0.05f);
+            // 1. Lower GoToPos near own slot (0m..1.5m -> 0.5..4.5) so attacks are NEVER canceled by 30cm slot micro-adjusts,
+            //    while ramping sharply to 12.0 beyond 3.5m so marching and anti-drift cohesion stay rock-solid!
+            hac.OverrideBehaviorParams(HumanAIComponent.AISimpleBehaviorKind.GoToPos, 0.5f, 1.5f, 4.5f, 3.5f, 12.0f);
+
+            // 2. Full Charge-level Melee priority (10.0 -> 8.0) inside weapon reach so Rank 1, Rank 2 spears, and Rank 3 pikes
+            //    all strike aggressively, dropping to 0.05 beyond outerCutoff so nobody breaks ranks to chase!
+            hac.OverrideBehaviorParams(HumanAIComponent.AISimpleBehaviorKind.Melee, 10.0f, innerReach, 8.0f, outerCutoff, 0.05f);
+
+            // 3. Push the updated curves to native C++ agent immediately!
+            hac.SyncBehaviorParamsIfNecessary();
+        }
+    }
+
+    // Releases C++ EnforceShieldUsage straitjacket ONLY for Shield Wall soldiers actively in melee range
+    // (mirrors what RBM already does for Charge <= 7m, while rear ranks & marching walls keep shields locked up against arrows!)
+    [HarmonyPatch(typeof(Agent))]
+    internal static class ReleaseShieldLockInMeleePatch
+    {
+        [HarmonyPostfix]
+        [HarmonyPatch("UpdateFormationOrders")]
+        [HarmonyPriority(Priority.Last)]
+        private static void Postfix(Agent __instance)
+        {
+            try
+            {
+                if (__instance == null || !__instance.IsActive() || !__instance.IsHuman || __instance.HasMount || __instance.IsRangedCached)
+                {
+                    return;
+                }
+
+                ModSettings cfg = ModSettings.Instance;
+                if (cfg != null && (!cfg.EnableMod || !cfg.AggressiveShieldWallCombat))
+                {
+                    return;
+                }
+
+                Mission mission = Mission.Current;
+                if (mission == null || !mission.IsFieldBattle || !mission.IsDeploymentFinished)
+                {
+                    return;
+                }
+
+                Formation form = __instance.Formation;
+                if (form == null || form.QuerySystem == null || !form.QuerySystem.IsInfantryFormationReadOnly)
+                {
+                    return;
+                }
+
+                bool inMelee = SolidWallCohesionBehavior.IsAgentInShieldWallMelee(__instance.Index);
+                if (!inMelee)
+                {
+                    Agent target = __instance.GetTargetAgent();
+                    if (target != null && target.IsActive() && target.IsHuman)
+                    {
+                        float maxCheck = 3.8f;
+                        MissionWeapon w = __instance.WieldedWeapon;
+                        if (!w.IsEmpty && w.CurrentUsageItem != null && w.CurrentUsageItem.IsMeleeWeapon && w.CurrentUsageItem.WeaponLength > 0)
+                        {
+                            maxCheck = Math.Max(2.2f, (w.CurrentUsageItem.WeaponLength / 100.0f) + 1.4f);
+                        }
+                        if (__instance.Position.AsVec2.DistanceSquared(target.Position.AsVec2) <= maxCheck * maxCheck)
+                        {
+                            inMelee = true;
+                        }
+                    }
+                }
+
+                if (inMelee)
+                {
+                    __instance.EnforceShieldUsage(Agent.UsageDirection.None);
+                }
+            }
+            catch
+            {
+            }
         }
     }
 

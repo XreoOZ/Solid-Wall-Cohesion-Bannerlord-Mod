@@ -58,6 +58,10 @@ namespace SolidWallCohesion
             new ConcurrentDictionary<Formation, float>();
         private static readonly ConcurrentDictionary<Formation, float> UnderMissileFireUntil =
             new ConcurrentDictionary<Formation, float>();
+        private static readonly ConcurrentDictionary<int, byte> AgentsInShieldWallMelee =
+            new ConcurrentDictionary<int, byte>();
+        private static readonly ConcurrentDictionary<Formation, float> LastFormationMeleeContactTime =
+            new ConcurrentDictionary<Formation, float>();
 
         private float _postDeployTimer;
         private float _playerEngageTimer;
@@ -112,6 +116,21 @@ namespace SolidWallCohesion
             }
             float until;
             return UnderMissileFireUntil.TryGetValue(form, out until) && now <= until;
+        }
+
+        internal static bool IsAgentInShieldWallMelee(int agentIndex)
+        {
+            return AgentsInShieldWallMelee.ContainsKey(agentIndex);
+        }
+
+        internal static float GetLastFormationMeleeContactTime(Formation form)
+        {
+            if (form == null)
+            {
+                return -999f;
+            }
+            float t;
+            return LastFormationMeleeContactTime.TryGetValue(form, out t) ? t : -999f;
         }
 
         public override void AfterStart()
@@ -296,6 +315,31 @@ namespace SolidWallCohesion
             }
         }
 
+        public override void OnMeleeHit(Agent attacker, Agent victim, bool isCanceled, AttackCollisionData collisionData)
+        {
+            base.OnMeleeHit(attacker, victim, isCanceled, collisionData);
+            if (isCanceled || !EnableMod || Mission == null || !Mission.IsDeploymentFinished)
+            {
+                return;
+            }
+
+            try
+            {
+                float now = Mission.CurrentTime;
+                if (attacker != null && attacker.IsHuman && attacker.Formation != null)
+                {
+                    LastFormationMeleeContactTime[attacker.Formation] = now;
+                }
+                if (victim != null && victim.IsHuman && victim.Formation != null)
+                {
+                    LastFormationMeleeContactTime[victim.Formation] = now;
+                }
+            }
+            catch
+            {
+            }
+        }
+
         public override void OnAgentRemoved(Agent affectedAgent, Agent affectorAgent, AgentState agentState, KillingBlow blow)
         {
             base.OnAgentRemoved(affectedAgent, affectorAgent, agentState, blow);
@@ -303,6 +347,8 @@ namespace SolidWallCohesion
             {
                 _lastWeaponSwitchTime.Remove(affectedAgent.Index);
                 _lastAgentWarcryTime.Remove(affectedAgent.Index);
+                byte ignored;
+                AgentsInShieldWallMelee.TryRemove(affectedAgent.Index, out ignored);
             }
         }
 
@@ -327,6 +373,8 @@ namespace SolidWallCohesion
             _playerEngageLastPos.Clear();
             CachedCombatGaps.Clear();
             UnderMissileFireUntil.Clear();
+            AgentsInShieldWallMelee.Clear();
+            LastFormationMeleeContactTime.Clear();
         }
 
         public override void OnMissionTick(float dt)
@@ -513,11 +561,11 @@ namespace SolidWallCohesion
 
             Vec2 relVel = enemy.CachedCurrentVelocity - form.CachedCurrentVelocity;
             float closingSpeed = Math.Max(0f, -Vec2.DotProduct(relVel, wallFacing));
-            float brakeMargin = Math.Max(0f, Math.Min(1.4f, closingSpeed * 0.45f));
+            float brakeMargin = Math.Max(0f, Math.Min(0.55f, closingSpeed * 0.20f));
 
-            // Push ONLY when genuine open space exists (> combatGap + 0.55m or brake margin).
+            // Push ONLY when genuine open space exists (> combatGap + 0.25m or small brake margin).
             // If enemy is already at weapon reach, HOLD FIRM — never creep into kissing range even if Engage is spammed!
-            float pushThreshold = combatGap + Math.Max(0.55f, brakeMargin);
+            float pushThreshold = combatGap + Math.Max(0.25f, brakeMargin);
             if (trueFrontGap <= pushThreshold)
             {
                 WorldPosition curLast;
@@ -633,9 +681,12 @@ namespace SolidWallCohesion
                 }
 
                 float lenM = GetLongestPureMeleeReachMeters(a);
-                // Goldilocks strike sweet-spot: 2.1m spear -> ~1.94m (clear ~1.1m air lane, zero kissing, Rank 1 & Rank 2 both thrust!)
-                // 1.0m sword -> ~1.12m, 2.6m pike -> ~2.35m
-                float effectiveDist = lenM >= 1.50f ? (lenM * 0.82f + 0.22f) : (lenM * 0.90f + 0.22f);
+                // Calibrated directly to TRUE front-rank-to-front-rank center distance (measured by MeasureFrontProjection p88):
+                //  - 2.1m spear -> ~1.61m (clear ~0.8m air lane, Rank 1 pierces cleanly & Rank 2 spears thrust over shoulders!)
+                //  - 1.6m short spear -> ~1.27m
+                //  - 1.0m sword -> ~1.05m
+                //  - 2.6m pike -> ~1.95m
+                float effectiveDist = lenM >= 1.50f ? (lenM * 0.68f + 0.18f) : (lenM * 0.85f + 0.20f);
                 strikeDists.Add(effectiveDist);
             }
 
@@ -972,10 +1023,56 @@ namespace SolidWallCohesion
                     continue;
                 }
 
-                // Keep Rank 1/2/3 melee aggression curve active for all infantry in ShieldWall/Line (even 1-weapon pikemen!)
-                if (AggressiveShieldWallCombat && agent.HumanAIComponent != null)
+                // Keep Rank 1/2/3 melee aggression curve synced AND release C++ EnforceShieldUsage lock
+                // ONLY for soldiers with an enemy in front within weapon reach (rear ranks still keep shields raised against arrows!)
+                if (AggressiveShieldWallCombat)
                 {
-                    ShieldWallRankSpearAggressionPatch.ApplyShieldWallMeleeCurve(agent, agent.HumanAIComponent);
+                    if (agent.HumanAIComponent != null)
+                    {
+                        ShieldWallRankSpearAggressionPatch.ApplyShieldWallMeleeCurve(agent, agent.HumanAIComponent);
+                    }
+
+                    MovementOrder.MovementOrderEnum ordCheck = GetMovementOrderEnum(formation);
+                    bool canMeleeRelease = ordCheck != MovementOrder.MovementOrderEnum.FallBack &&
+                                           ordCheck != MovementOrder.MovementOrderEnum.Retreat;
+                    if (canMeleeRelease)
+                    {
+                        float meleeCheckRadius = 2.4f;
+                        MissionWeapon curW = agent.WieldedWeapon;
+                        if (!curW.IsEmpty && curW.CurrentUsageItem != null && curW.CurrentUsageItem.IsMeleeWeapon && curW.CurrentUsageItem.WeaponLength > 0)
+                        {
+                            meleeCheckRadius = Math.Max(2.2f, (curW.CurrentUsageItem.WeaponLength / 100.0f) + 1.35f);
+                        }
+
+                        _nearbyBuffer.Clear();
+                        Mission.GetNearbyEnemyAgents(agent.Position.AsVec2, meleeCheckRadius, agent.Team, _nearbyBuffer);
+                        bool hasFrontMeleeEnemy = false;
+                        for (int e = 0; e < _nearbyBuffer.Count; e++)
+                        {
+                            Agent en = _nearbyBuffer[e];
+                            if (en != null && en.IsActive() && en.IsHuman)
+                            {
+                                hasFrontMeleeEnemy = true;
+                                break;
+                            }
+                        }
+
+                        if (hasFrontMeleeEnemy)
+                        {
+                            AgentsInShieldWallMelee[agent.Index] = 1;
+                            agent.EnforceShieldUsage(Agent.UsageDirection.None);
+                        }
+                        else
+                        {
+                            byte ignored;
+                            AgentsInShieldWallMelee.TryRemove(agent.Index, out ignored);
+                        }
+                    }
+                    else
+                    {
+                        byte ignored;
+                        AgentsInShieldWallMelee.TryRemove(agent.Index, out ignored);
+                    }
                 }
 
                 if (!EnableRegroupPullBack)

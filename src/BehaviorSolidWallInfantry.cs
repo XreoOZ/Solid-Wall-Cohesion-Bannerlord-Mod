@@ -45,6 +45,7 @@ namespace SolidWallCohesion
         private WorldPosition _lastCommittedMovePos = WorldPosition.Invalid;
         private Vec2 _lastCommittedFacing = Vec2.Invalid;
         private float _stateStartTime;
+        private float _engageHoldStartTime = -999f;
         private float _volleyLastActiveTime;
         private int _volleyLastAmmoCount;
         private bool _volleyCompleted;
@@ -82,6 +83,7 @@ namespace SolidWallCohesion
             _holdPos = WorldPosition.Invalid;
             _lastCommittedMovePos = WorldPosition.Invalid;
             _lastCommittedFacing = Vec2.Invalid;
+            _engageHoldStartTime = -999f;
             _stateStartTime = Mission.Current != null ? Mission.Current.CurrentTime : 0f;
             CalculateCurrentOrder();
             Formation.SetMovementOrder(CurrentOrder);
@@ -433,14 +435,33 @@ namespace SolidWallCohesion
 
             Vec2 relVel = target.CachedCurrentVelocity - Formation.CachedCurrentVelocity;
             float closingSpeed = Math.Max(0f, -Vec2.DotProduct(relVel, wallFacing));
-            float brakeMargin = Clamp(closingSpeed * 0.45f, 0f, 1.4f);
+            float brakeMargin = Clamp(closingSpeed * 0.20f, 0f, 0.55f);
+
+            // SELF-CORRECTING ANTI-STALEMATE PRESSURE (fixes AI-vs-AI / player-dead spectate deadlocks!):
+            // If standing face-to-face for >= 3.5s with ZERO melee hits landing, dynamically tighten the target gap
+            // step by step (down to 0.95m floor) until weapons physically connect and combat resumes!
+            float effectiveCombatGap = combatGap;
+            if (_engageHoldStartTime > 0f && trueFrontGap <= combatGap + 1.8f)
+            {
+                float lastMelee = SolidWallCohesionBehavior.GetLastFormationMeleeContactTime(Formation);
+                float drySeconds = now - Math.Max(_engageHoldStartTime, lastMelee);
+                if (drySeconds >= 3.5f)
+                {
+                    float tighten = (drySeconds - 2.5f) * 0.20f;
+                    effectiveCombatGap = Math.Max(0.95f, combatGap - tighten);
+                }
+            }
 
             // Hysteresis gate:
-            //  - Stand your ground (NEVER give in / backpedal) while trueFrontGap <= combatGap + 0.55m (or braking into contact)
-            //  - Advance forward ONLY when real space opens up (trueFrontGap > combatGap + 0.55m, e.g. enemy fell back or front rank died)
-            float pushThreshold = combatGap + Math.Max(0.55f, brakeMargin);
+            //  - Stand your ground (NEVER give in / backpedal) while trueFrontGap <= effectiveCombatGap + 0.25m (or small brake margin)
+            //  - Advance forward ONLY when real space opens up (or anti-stalemate pressure tightens gap until blades connect)
+            float pushThreshold = effectiveCombatGap + Math.Max(0.25f, brakeMargin);
             if (trueFrontGap <= pushThreshold)
             {
+                if (_engageHoldStartTime < 0f)
+                {
+                    _engageHoldStartTime = now;
+                }
                 // Hold current ground firmly — NEVER backpedal, NEVER walk into kissing range!
                 if (!_lastCommittedMovePos.IsValid)
                 {
@@ -473,10 +494,22 @@ namespace SolidWallCohesion
                 return;
             }
 
-            // Real open space exists ahead (trueFrontGap > pushThreshold) -> advance cleanly along wallFacing to reach combatGap!
-            float advanceStep = Math.Max(0f, trueFrontGap - combatGap);
+            // Real open space exists ahead (or anti-stalemate closing) -> advance cleanly along wallFacing!
+            float advanceStep = Math.Max(0.45f, trueFrontGap - effectiveCombatGap);
             Vec2 finalEngage2D = myCenter + wallFacing * advanceStep;
-            CommitMoveWithDeadband(finalEngage2D, wallFacing);
+            bool isStalematePush = effectiveCombatGap < combatGap - 0.05f;
+            if (isStalematePush)
+            {
+                // Bypass 1.2m deadband so anti-stalemate inches forward immediately until blades connect!
+                _lastCommittedMovePos = MakeSafeWorldPosition(Mission.Current.Scene, finalEngage2D, Formation);
+                CurrentOrder = MovementOrder.MovementOrderMove(_lastCommittedMovePos);
+                CurrentFacingOrder = FacingOrder.FacingOrderLookAtDirection(wallFacing);
+            }
+            else
+            {
+                _engageHoldStartTime = -999f;
+                CommitMoveWithDeadband(finalEngage2D, wallFacing);
+            }
         }
 
         /// <summary>
