@@ -54,7 +54,8 @@ namespace SolidWallCohesion
             : base(formation)
         {
             BehaviorCoherence = 0.9f;
-            CalculateCurrentOrder();
+            CurrentOrder = MovementOrder.MovementOrderStop;
+            CurrentFacingOrder = FacingOrder.FacingOrderLookAtEnemy;
         }
 
         private static ModSettings Cfg
@@ -793,7 +794,7 @@ namespace SolidWallCohesion
             }
         }
 
-        private static WorldPosition MakeSafeWorldPosition(Scene scene, Vec2 target2D, Formation fallbackForm)
+        internal static WorldPosition MakeSafeWorldPosition(Scene scene, Vec2 target2D, Formation fallbackForm)
         {
             if (scene != null && Mission.Current != null && Mission.Current.IsPositionInsideBoundaries(target2D))
             {

@@ -12,6 +12,7 @@ namespace SolidWallCohesion
     public class SolidWallCohesionBehavior : MissionBehavior
     {
         private const float PostDeploymentDelay = 1.0f;
+        private const float PlayerEngageInterval = 0.25f;
         private const float CohesionCheckInterval = 0.50f;
         private const float WeaponSwitchInterval = 0.60f;
         private const float OddsCheckInterval = 1.00f;
@@ -29,6 +30,7 @@ namespace SolidWallCohesion
         private static bool EnableWidthMatching { get { return Cfg != null && Cfg.EnableWidthMatching; } }
         private static bool EnableAIAutoShieldWall { get { return Cfg == null || Cfg.EnableAIAutoShieldWall; } }
         private static bool EnableOverwhelmRout { get { return Cfg == null || Cfg.EnableOverwhelmRout; } }
+        private static bool EnableCombatSpacing { get { return Cfg == null || Cfg.EnableCombatSpacing; } }
         private static bool ShowMoraleBar { get { return Cfg == null || Cfg.ShowMoraleBar; } }
         private static bool PreferLongestMeleeWeapon { get { return Cfg == null || Cfg.PreferLongestMeleeWeapon; } }
 
@@ -56,6 +58,7 @@ namespace SolidWallCohesion
             new ConcurrentDictionary<Formation, float>();
 
         private float _postDeployTimer;
+        private float _playerEngageTimer;
         private float _cohesionTimer;
         private float _weaponSwitchTimer;
         private float _oddsTimer;
@@ -72,6 +75,8 @@ namespace SolidWallCohesion
         private readonly Dictionary<Formation, Agent> _formationAnchors = new Dictionary<Formation, Agent>();
         private readonly Dictionary<Formation, float> _lastWidthChangeTime = new Dictionary<Formation, float>();
         private readonly Dictionary<int, float> _lastWeaponSwitchTime = new Dictionary<int, float>();
+        private readonly HashSet<Formation> _playerEngagingFormations = new HashSet<Formation>();
+        private readonly Dictionary<Formation, WorldPosition> _playerEngageLastPos = new Dictionary<Formation, WorldPosition>();
 
         public override MissionBehaviorType BehaviorType
         {
@@ -209,16 +214,46 @@ namespace SolidWallCohesion
 
             try
             {
-                if (orderType == OrderType.FallBack)
+                for (int f = 0; f < appliedFormations.Count; f++)
                 {
-                    for (int f = 0; f < appliedFormations.Count; f++)
+                    Formation form = appliedFormations[f];
+                    if (form == null)
                     {
-                        Formation form = appliedFormations[f];
-                        if (form != null)
-                        {
-                            // Keep shields pointed directly at the enemy while falling back
-                            form.SetFacingOrder(FacingOrder.FacingOrderLookAtEnemy);
-                        }
+                        continue;
+                    }
+
+                    if (orderType == OrderType.Advance &&
+                        EnableCombatSpacing &&
+                        Mission != null &&
+                        Mission.IsFieldBattle &&
+                        form.QuerySystem != null &&
+                        form.QuerySystem.IsInfantryFormation &&
+                        !IsLooseOrScatter(form))
+                    {
+                        _playerEngagingFormations.Add(form);
+                        _playerEngageLastPos.Remove(form);
+                    }
+                    else if (orderType == OrderType.Move ||
+                             orderType == OrderType.MoveToLineSegment ||
+                             orderType == OrderType.MoveToLineSegmentWithHorizontalLayout ||
+                             orderType == OrderType.Charge ||
+                             orderType == OrderType.ChargeWithTarget ||
+                             orderType == OrderType.FallBack ||
+                             orderType == OrderType.StandYourGround ||
+                             orderType == OrderType.FollowMe ||
+                             orderType == OrderType.Retreat ||
+                             orderType == OrderType.AIControlOn ||
+                             orderType == OrderType.ArrangementLoose ||
+                             orderType == OrderType.ArrangementScatter)
+                    {
+                        _playerEngagingFormations.Remove(form);
+                        _playerEngageLastPos.Remove(form);
+                    }
+
+                    if (orderType == OrderType.FallBack)
+                    {
+                        // Keep shields pointed directly at the enemy while falling back
+                        form.SetFacingOrder(FacingOrder.FacingOrderLookAtEnemy);
                     }
                 }
             }
@@ -264,6 +299,7 @@ namespace SolidWallCohesion
         private void ResetState()
         {
             _postDeployTimer = 0f;
+            _playerEngageTimer = 0f;
             _cohesionTimer = 0f;
             _weaponSwitchTimer = 0f;
             _oddsTimer = 0f;
@@ -273,6 +309,8 @@ namespace SolidWallCohesion
             _formationAnchors.Clear();
             _lastWidthChangeTime.Clear();
             _lastWeaponSwitchTime.Clear();
+            _playerEngagingFormations.Clear();
+            _playerEngageLastPos.Clear();
             CachedCombatGaps.Clear();
             UnderMissileFireUntil.Clear();
         }
@@ -306,6 +344,16 @@ namespace SolidWallCohesion
 
             try
             {
+                _playerEngageTimer += dt;
+                if (_playerEngageTimer >= PlayerEngageInterval)
+                {
+                    _playerEngageTimer = 0f;
+                    if (isField && EnableCombatSpacing && _playerEngagingFormations.Count > 0)
+                    {
+                        UpdatePlayerEngageWallSpacing();
+                    }
+                }
+
                 _cohesionTimer += dt;
                 if (_cohesionTimer >= CohesionCheckInterval)
                 {
@@ -355,6 +403,87 @@ namespace SolidWallCohesion
             catch (Exception ex)
             {
                 LogErrorOnce(ex);
+            }
+        }
+
+        // =====================================================================
+        // 0. PLAYER ENGAGE (F1-F4) CLAMP: STOP AT WEAPON REACH IN FRONT OF ENEMY
+        //    (Zero MovementOrder struct Harmony patches -> 100% crash-safe on v1.5.8!)
+        // =====================================================================
+        private void UpdatePlayerEngageWallSpacing()
+        {
+            if (Mission == null || Mission.Scene == null || _playerEngagingFormations.Count == 0)
+            {
+                return;
+            }
+
+            List<Formation> toRemove = null;
+            foreach (Formation form in _playerEngagingFormations)
+            {
+                if (form == null ||
+                    form.CountOfUnits == 0 ||
+                    form.IsAIControlled ||
+                    form.QuerySystem == null ||
+                    !form.QuerySystem.IsInfantryFormation ||
+                    IsLooseOrScatter(form))
+                {
+                    if (toRemove == null) toRemove = new List<Formation>();
+                    toRemove.Add(form);
+                    continue;
+                }
+
+                Formation enemy = form.TargetFormation;
+                if (enemy == null || enemy.CountOfUnits <= 0)
+                {
+                    enemy = BehaviorSolidWallInfantry.FindPrimaryEnemyFormation(form);
+                }
+
+                if (enemy == null || enemy.CountOfUnits <= 0)
+                {
+                    continue;
+                }
+
+                Vec2 myCenter = form.CachedAveragePosition;
+                Vec2 enemyCenter = enemy.CachedAveragePosition;
+                Vec2 toEnemy = enemyCenter - myCenter;
+                float dist = toEnemy.Length;
+                if (dist < 0.05f)
+                {
+                    continue;
+                }
+
+                Vec2 dir = toEnemy / dist;
+                float myHalfDepth = form.Depth * 0.5f;
+                if (myHalfDepth < 0.8f) myHalfDepth = 0.8f;
+                else if (myHalfDepth > 6.0f) myHalfDepth = 6.0f;
+
+                float enemyHalfExtent = BehaviorSolidWallInfantry.ComputeDirectionalHalfExtent(enemy, dir);
+                float combatGap = GetCachedFormationCombatGap(form);
+
+                // Stop cleanly at weapon-reach distance IN FRONT of the enemy frontline (never walk through!)
+                Vec2 engageCenter = BehaviorSolidWallInfantry.ComputeEngagementCenter(enemyCenter, dir, enemyHalfExtent, myHalfDepth, combatGap);
+
+                WorldPosition lastWp;
+                bool hasLast = _playerEngageLastPos.TryGetValue(form, out lastWp);
+                if (!hasLast || !lastWp.IsValid || lastWp.AsVec2.DistanceSquared(engageCenter) > 1.44f)
+                {
+                    WorldPosition newWp = BehaviorSolidWallInfantry.MakeSafeWorldPosition(Mission.Scene, engageCenter, form);
+                    if (newWp.IsValid && newWp.GetNavMesh() != UIntPtr.Zero)
+                    {
+                        form.SetMovementOrder(MovementOrder.MovementOrderMove(newWp));
+                        form.SetFacingOrder(FacingOrder.FacingOrderLookAtDirection(dir));
+                        _playerEngageLastPos[form] = newWp;
+                    }
+                }
+            }
+
+            if (toRemove != null)
+            {
+                for (int i = 0; i < toRemove.Count; i++)
+                {
+                    _playerEngagingFormations.Remove(toRemove[i]);
+                    _playerEngageLastPos.Remove(toRemove[i]);
+                }
             }
         }
 
