@@ -28,7 +28,7 @@ namespace SolidWallCohesion
 
         private bool _enableMod = true;
         private bool _enableRegroupPullBack = true;
-        private bool _enableWidthMatching = true;
+        private bool _enableWidthMatching = false;
         private bool _enableAIAutoShieldWall = true;
         private bool _enableOverwhelmRout = true;
         private bool _keepSplitRegimentsOnDelegate = true;
@@ -36,8 +36,9 @@ namespace SolidWallCohesion
         private bool _showMoraleBar = true;
         private bool _shieldWallStayStill = true;
         private bool _aiInfantryAdvanceInsteadOfCharge = true;
-        private bool _keepTwoHandedInfantryInRearRanks = true;
-        private bool _preferLongestMeleeWeapon = true;
+        private bool _aiDepleteProjectilesFirst = true;
+        private bool _keepTwoHandedInfantryInRearRanks = false;
+        private bool _preferLongestMeleeWeapon = false;
 
         private float _closeCohesionRadius = 3.0f;
         private float _gangRadius = 5.0f;
@@ -137,7 +138,15 @@ namespace SolidWallCohesion
             set { if (_aiInfantryAdvanceInsteadOfCharge != value) { _aiInfantryAdvanceInsteadOfCharge = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyBool("Keep Two-Handed Infantry in Rear Ranks", HintText = "Prevents mixed two-handed infantry formations from switching into Shield Wall. No scripted rank movement is used.", Order = 10, RequireRestart = false)]
+        [SettingPropertyBool("AI: Deplete Projectiles Before Advancing", HintText = "AI infantry holds fire/position until throwing weapons or allied archers deplete their ammo (unless enemies close in).", Order = 10, RequireRestart = false)]
+        [SettingPropertyGroup("1. General", GroupOrder = 0)]
+        public bool AIDepleteProjectilesFirst
+        {
+            get { return _aiDepleteProjectilesFirst; }
+            set { if (_aiDepleteProjectilesFirst != value) { _aiDepleteProjectilesFirst = value; OnPropertyChanged(); } }
+        }
+
+        [SettingPropertyBool("Keep Two-Handed Infantry in Rear Ranks", HintText = "Prevents mixed two-handed infantry formations from switching into Shield Wall. No scripted rank movement is used.", Order = 11, RequireRestart = false)]
         [SettingPropertyGroup("1. General", GroupOrder = 0)]
         public bool KeepTwoHandedInfantryInRearRanks
         {
@@ -145,7 +154,7 @@ namespace SolidWallCohesion
             set { if (_keepTwoHandedInfantryInRearRanks != value) { _keepTwoHandedInfantryInRearRanks = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyBool("AI Infantry Prefer Longest Melee Weapon", HintText = "AI infantry exhaust all throwable weapons by formation, then prefer the longest available melee weapon, such as spears and polearms.", Order = 11, RequireRestart = false)]
+        [SettingPropertyBool("AI Infantry Prefer Longest Melee Weapon", HintText = "AI infantry exhaust all throwable weapons by formation, then prefer the longest available melee weapon, such as spears and polearms.", Order = 12, RequireRestart = false)]
         [SettingPropertyGroup("1. General", GroupOrder = 0)]
         public bool PreferLongestMeleeWeapon
         {
