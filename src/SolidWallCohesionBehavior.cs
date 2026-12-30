@@ -38,7 +38,10 @@ namespace SolidWallCohesion
         private static bool EnableAntiChargeWall { get { return Cfg == null || Cfg.EnableAntiChargeWall; } }
         private static bool EnableOrganicWaveFrontline { get { return Cfg == null || Cfg.EnableOrganicWaveFrontline; } }
         private static float ChargeExhaustionMoraleShock { get { return Cfg != null ? Cfg.ChargeExhaustionMoraleShock : 1.0f; } }
-        private static float SkirmishSafeDistance { get { return Cfg != null ? Cfg.SkirmishSafeDistance : 32.0f; } }
+        private static bool EnableAIArcherAutoSkirmish { get { return Cfg == null || Cfg.EnableAIArcherAutoSkirmish; } }
+        private static float SkirmishArcherInfantryDist { get { return Cfg != null ? Cfg.SkirmishArcherInfantryDist : 100.0f; } }
+        private static float SkirmishArcherCavalryDist { get { return Cfg != null ? Cfg.SkirmishArcherCavalryDist : 150.0f; } }
+        private static float SkirmishInfantryDist { get { return Cfg != null ? Cfg.SkirmishInfantryDist : 28.0f; } }
         private static bool KeepBowOnHoldFire { get { return Cfg == null || Cfg.KeepBowOnHoldFire; } }
 
         internal const byte WallStatusNeutral = 0;
@@ -771,9 +774,9 @@ namespace SolidWallCohesion
                 if (_skirmishTimer >= 0.25f)
                 {
                     _skirmishTimer = 0f;
-                    if (SkirmishingFormations.Count > 0)
+                    if (SkirmishingFormations.Count > 0 || (isField && EnableAIArcherAutoSkirmish))
                     {
-                        UpdateSkirmishingFormations();
+                        UpdateSkirmishingFormations(isField);
                     }
                 }
 
@@ -2517,34 +2520,74 @@ namespace SolidWallCohesion
         // =====================================================================
         // 6. ACTIVE SKIRMISH SHOOT-AND-SCOOT & HOLD-FIRE KEEP BOWS READY
         // =====================================================================
-        private void UpdateSkirmishingFormations()
+        private void UpdateSkirmishingFormations(bool isField)
         {
-            if (Mission == null || Mission.Scene == null || Mission.Teams == null || SkirmishingFormations.Count == 0)
+            if (Mission == null || Mission.Scene == null || Mission.Teams == null)
             {
                 return;
             }
 
             float now = Mission.CurrentTime;
-            float baseSafeDist = Math.Max(18.0f, SkirmishSafeDistance);
-            List<Formation> toRemove = null;
+            float archerInfDist = Math.Max(35.0f, SkirmishArcherInfantryDist);
+            float archerCavDist = Math.Max(archerInfDist, SkirmishArcherCavalryDist);
+            float infSkirmishDist = Math.Max(15.0f, SkirmishInfantryDist);
+            float infSkirmishCavDist = infSkirmishDist * 1.6f;
 
+            List<Formation> toRemove = null;
+            HashSet<Formation> activeSet = new HashSet<Formation>();
+
+            // 1. All explicitly toggled formations (always honored regardless of class!)
             foreach (KeyValuePair<Formation, byte> kv in SkirmishingFormations)
             {
-                Formation form = kv.Key;
-                if (form == null || form.CountOfUnits <= 0 || form.Team == null || !form.Team.IsValid)
+                Formation f = kv.Key;
+                if (f == null || f.CountOfUnits <= 0 || f.Team == null || !f.Team.IsValid)
                 {
                     if (toRemove == null) toRemove = new List<Formation>();
-                    toRemove.Add(form);
+                    toRemove.Add(f);
                     continue;
                 }
+                activeSet.Add(f);
+            }
+
+            // 2. Default AI behavior: all AI archer/crossbow formations with ammo auto-skirmish in field battles
+            if (isField && EnableAIArcherAutoSkirmish)
+            {
+                var allTeams = Mission.Teams;
+                for (int t = 0; t < allTeams.Count; t++)
+                {
+                    Team team = allTeams[t];
+                    if (team == null || !team.IsValid || team.FormationsIncludingEmpty == null)
+                    {
+                        continue;
+                    }
+                    var forms = team.FormationsIncludingEmpty;
+                    for (int i = 0; i < forms.Count; i++)
+                    {
+                        Formation f = forms[i];
+                        if (f != null &&
+                            f.IsAIControlled &&
+                            f.CountOfUnits >= 5 &&
+                            f.QuerySystem != null &&
+                            f.QuerySystem.IsRangedFormation &&
+                            !activeSet.Contains(f) &&
+                            FormationHasRangedAmmo(f))
+                        {
+                            activeSet.Add(f);
+                        }
+                    }
+                }
+            }
+
+            foreach (Formation form in activeSet)
+            {
+                bool isArcherClass = form.QuerySystem != null &&
+                                     (form.QuerySystem.IsRangedFormation || form.QuerySystem.IsRangedCavalryFormation);
+                float myInfSafe = isArcherClass ? archerInfDist : infSkirmishDist;
+                float myCavSafe = isArcherClass ? archerCavDist : infSkirmishCavDist;
 
                 Vec2 myCenter = form.CachedAveragePosition;
-                float closestDist = float.MaxValue;
-                bool closestIsMounted = false;
+                float closestRatio = float.MaxValue;
                 Vec2 weightedEscape = Vec2.Zero;
-
-                float scanLimit = baseSafeDist * 1.45f + 18.0f;
-                float scanLimitSq = scanLimit * scanLimit;
 
                 var teams = Mission.Teams;
                 for (int t = 0; t < teams.Count; t++)
@@ -2573,13 +2616,15 @@ namespace SolidWallCohesion
 
                         float d = (float)Math.Sqrt(dSq);
                         bool isMounted = ef.QuerySystem.IsCavalryFormation || ef.QuerySystem.IsRangedCavalryFormation;
-                        if (d < closestDist)
+                        float threatSafe = isMounted ? myCavSafe : myInfSafe;
+                        float ratio = d / Math.Max(1.0f, threatSafe);
+
+                        if (ratio < closestRatio)
                         {
-                            closestDist = d;
-                            closestIsMounted = isMounted;
+                            closestRatio = ratio;
                         }
 
-                        if (dSq <= scanLimitSq)
+                        if (d <= threatSafe + 20.0f)
                         {
                             Vec2 dirAway = fromEnemy / d;
                             float threatWeight = (isMounted ? 1.5f : 1.0f) / Math.Max(4.0f, d);
@@ -2588,12 +2633,10 @@ namespace SolidWallCohesion
                     }
                 }
 
-                if (closestDist >= float.MaxValue)
+                if (closestRatio >= float.MaxValue)
                 {
                     continue;
                 }
-
-                float safeDist = closestIsMounted ? (baseSafeDist * 1.45f) : baseSafeDist;
 
                 // Ensure escape direction is valid
                 Vec2 escapeDir;
@@ -2608,11 +2651,11 @@ namespace SolidWallCohesion
                     else escapeDir.Normalize();
                 }
 
-                // CASE 1: Dangerously close (< 78% of safeDist) -> Sprint away immediately!
-                if (closestDist < safeDist * 0.78f)
+                // CASE 1: Dangerously close (< 80% of safeDist, e.g. < 80m inf / < 120m cav for archers) -> Sprint away immediately!
+                if (closestRatio < 0.80f)
                 {
                     _skirmishVolleyPauseUntil.Remove(form);
-                    WorldPosition escapeWp = FindBoundarySafeEscapePos(Mission.Scene, myCenter, escapeDir, 22.0f);
+                    WorldPosition escapeWp = FindBoundarySafeEscapePos(Mission.Scene, myCenter, escapeDir, 26.0f);
                     if (escapeWp.IsValid && escapeWp.GetNavMesh() != UIntPtr.Zero)
                     {
                         form.SetMovementOrder(MovementOrder.MovementOrderMove(escapeWp));
@@ -2622,15 +2665,15 @@ namespace SolidWallCohesion
                     continue;
                 }
 
-                // CASE 2: Outer kite band (78%..100% of safeDist) -> Shoot-and-scoot!
-                if (closestDist < safeDist)
+                // CASE 2: Outer kite band (80%..100% of safeDist) -> Shoot-and-scoot!
+                if (closestRatio < 1.00f)
                 {
                     float pauseUntil;
                     bool hasPause = _skirmishVolleyPauseUntil.TryGetValue(form, out pauseUntil);
                     if (!hasPause)
                     {
-                        // Pause briefly (1.8s) to fire a clean volley
-                        _skirmishVolleyPauseUntil[form] = now + 1.8f;
+                        // Pause briefly (2.0s) to loose a clean volley
+                        _skirmishVolleyPauseUntil[form] = now + 2.0f;
                         WorldPosition holdWp = BehaviorSolidWallInfantry.MakeSafeWorldPosition(Mission.Scene, myCenter, form);
                         if (holdWp.IsValid && holdWp.GetNavMesh() != UIntPtr.Zero)
                         {
@@ -2641,9 +2684,9 @@ namespace SolidWallCohesion
                     }
                     else if (now >= pauseUntil)
                     {
-                        // Volley window finished -> sprint back 18m!
+                        // Volley window finished -> sprint back 22m!
                         _skirmishVolleyPauseUntil.Remove(form);
-                        WorldPosition escapeWp = FindBoundarySafeEscapePos(Mission.Scene, myCenter, escapeDir, 18.0f);
+                        WorldPosition escapeWp = FindBoundarySafeEscapePos(Mission.Scene, myCenter, escapeDir, 22.0f);
                         if (escapeWp.IsValid && escapeWp.GetNavMesh() != UIntPtr.Zero)
                         {
                             form.SetMovementOrder(MovementOrder.MovementOrderMove(escapeWp));
@@ -2654,8 +2697,8 @@ namespace SolidWallCohesion
                     continue;
                 }
 
-                // CASE 3: Safe (>= safeDist + 5m) -> Stop kiting and rain arrows nonstop!
-                if (closestDist >= safeDist + 5.0f)
+                // CASE 3: Safe (>= 108% of safeDist) -> Stop kiting and rain arrows nonstop!
+                if (closestRatio >= 1.08f)
                 {
                     _skirmishVolleyPauseUntil.Remove(form);
                     WorldPosition lastWp;
@@ -2681,6 +2724,31 @@ namespace SolidWallCohesion
                     _skirmishLastPos.Remove(toRemove[i]);
                 }
             }
+        }
+
+        private static bool FormationHasRangedAmmo(Formation form)
+        {
+            if (form == null)
+            {
+                return false;
+            }
+            var units = form.UnitsWithoutLooseDetachedOnes;
+            if (units == null || units.Count == 0)
+            {
+                return false;
+            }
+
+            int step = Math.Max(1, units.Count / 15);
+            for (int i = 0; i < units.Count; i += step)
+            {
+                Agent a = units[i] as Agent;
+                if (a != null && a.IsActive() && a.IsHuman && a.Equipment != null &&
+                    a.Equipment.ContainsNonConsumableRangedWeaponWithAmmo())
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         private static WorldPosition FindBoundarySafeEscapePos(Scene scene, Vec2 origin, Vec2 escapeDir, float distance)
