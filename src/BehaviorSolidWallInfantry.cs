@@ -63,6 +63,7 @@ namespace SolidWallCohesion
         private float _skirmishActiveSince = -999f;
         private int _skirmishLastAmmoCount = -1;
         private bool _yieldMovementToSkirmish;
+        private bool _hasLoggedError;
 
         public BehaviorSolidWallInfantry(Formation formation)
             : base(formation)
@@ -81,6 +82,7 @@ namespace SolidWallCohesion
         private static bool AIInfantryAdvanceInsteadOfCharge { get { return Cfg == null || Cfg.AIInfantryAdvanceInsteadOfCharge; } }
         private static bool EnableAIAutoShieldWall { get { return Cfg == null || Cfg.EnableAIAutoShieldWall; } }
         private static bool AIDepleteProjectilesFirst { get { return Cfg == null || Cfg.AIDepleteProjectilesFirst; } }
+        private static bool EnableInfantryAutoSkirmish { get { return Cfg == null || Cfg.EnableInfantryAutoSkirmish; } }
         private static bool EnableCombatSpacing { get { return Cfg == null || Cfg.EnableCombatSpacing; } }
         private static float ShieldWallInfantryTriggerDist { get { return Cfg != null ? Cfg.ShieldWallInfantryTriggerDist : 50.0f; } }
         private static float ShieldWallRangedTriggerDist { get { return Cfg != null ? Cfg.ShieldWallRangedTriggerDist : 140.0f; } }
@@ -167,70 +169,81 @@ namespace SolidWallCohesion
                 return;
             }
 
-            _yieldMovementToSkirmish = false;
-            CalculateCurrentOrder();
-
-            if (_yieldMovementToSkirmish)
+            try
             {
-                if (Formation.ArrangementOrder.OrderEnum == ArrangementOrder.ArrangementOrderEnum.ShieldWall)
-                {
-                    Formation.SetArrangementOrder(ArrangementOrder.ArrangementOrderLine);
-                }
-                Formation.SetFiringOrder(FiringOrder.FiringOrderFireAtWill);
-                ReleaseShieldForThrowers(Formation);
-                return;
-            }
+                _yieldMovementToSkirmish = false;
+                CalculateCurrentOrder();
 
-            Formation.SetMovementOrder(CurrentOrder);
-
-            // Smooth facing updates (~8 deg threshold) so formations pivot naturally with player maneuvers without shuddering
-            if (CurrentFacingOrder.OrderEnum == FacingOrder.FacingOrderEnum.LookAtDirection)
-            {
-                Vec2 newDir = CurrentFacingOrder.GetDirection(Formation, null);
-                if (newDir.IsValid && newDir.LengthSquared > 0.01f)
+                if (_yieldMovementToSkirmish)
                 {
-                    newDir.Normalize();
-                    if (!_lastCommittedFacing.IsValid || Vec2.DotProduct(_lastCommittedFacing, newDir) < 0.990f)
+                    if (Formation.ArrangementOrder.OrderEnum == ArrangementOrder.ArrangementOrderEnum.ShieldWall)
                     {
-                        Formation.SetFacingOrder(CurrentFacingOrder);
-                        _lastCommittedFacing = newDir;
+                        Formation.SetArrangementOrder(ArrangementOrder.ArrangementOrderLine);
+                    }
+                    Formation.SetFiringOrder(FiringOrder.FiringOrderFireAtWill);
+                    ReleaseShieldForThrowers(Formation);
+                    return;
+                }
+
+                Formation.SetMovementOrder(CurrentOrder);
+
+                // Smooth facing updates (~8 deg threshold) so formations pivot naturally with player maneuvers without shuddering
+                if (CurrentFacingOrder.OrderEnum == FacingOrder.FacingOrderEnum.LookAtDirection)
+                {
+                    Vec2 newDir = CurrentFacingOrder.GetDirection(Formation, null);
+                    if (newDir.IsValid && newDir.LengthSquared > 0.01f)
+                    {
+                        newDir.Normalize();
+                        if (!_lastCommittedFacing.IsValid || Vec2.DotProduct(_lastCommittedFacing, newDir) < 0.990f)
+                        {
+                            Formation.SetFacingOrder(CurrentFacingOrder);
+                            _lastCommittedFacing = newDir;
+                        }
                     }
                 }
-            }
-            else
-            {
-                Formation.SetFacingOrder(CurrentFacingOrder);
-                _lastCommittedFacing = Vec2.Invalid;
-            }
+                else
+                {
+                    Formation.SetFacingOrder(CurrentFacingOrder);
+                    _lastCommittedFacing = Vec2.Invalid;
+                }
 
-            // Arrangement control: Line for fast distant march & javelin volley, ShieldWall for combat / missile fire
-            ArrangementOrder.ArrangementOrderEnum curArr = Formation.ArrangementOrder.OrderEnum;
-            if (_state == WallState.JavelinVolley)
-            {
-                if (curArr == ArrangementOrder.ArrangementOrderEnum.ShieldWall)
+                // Arrangement control: Line for fast distant march & javelin volley, ShieldWall for combat / missile fire
+                ArrangementOrder.ArrangementOrderEnum curArr = Formation.ArrangementOrder.OrderEnum;
+                if (_state == WallState.JavelinVolley)
                 {
-                    Formation.SetArrangementOrder(ArrangementOrder.ArrangementOrderLine);
+                    if (curArr == ArrangementOrder.ArrangementOrderEnum.ShieldWall)
+                    {
+                        Formation.SetArrangementOrder(ArrangementOrder.ArrangementOrderLine);
+                    }
+                    Formation.SetFiringOrder(FiringOrder.FiringOrderFireAtWill);
+                    ReleaseShieldForThrowers(Formation);
                 }
-                Formation.SetFiringOrder(FiringOrder.FiringOrderFireAtWill);
-                ReleaseShieldForThrowers(Formation);
-            }
-            else if (_isHoldingShieldWall && EnableAIAutoShieldWall)
-            {
-                if (curArr != ArrangementOrder.ArrangementOrderEnum.ShieldWall)
+                else if (_isHoldingShieldWall && EnableAIAutoShieldWall)
                 {
-                    Formation.SetArrangementOrder(ArrangementOrder.ArrangementOrderShieldWall);
+                    if (curArr != ArrangementOrder.ArrangementOrderEnum.ShieldWall)
+                    {
+                        Formation.SetArrangementOrder(ArrangementOrder.ArrangementOrderShieldWall);
+                    }
                 }
-            }
-            else if (_state == WallState.Approach && !_isHoldingShieldWall)
-            {
-                if (curArr == ArrangementOrder.ArrangementOrderEnum.ShieldWall)
+                else if (_state == WallState.Approach && !_isHoldingShieldWall)
                 {
-                    Formation.SetArrangementOrder(ArrangementOrder.ArrangementOrderLine);
+                    if (curArr == ArrangementOrder.ArrangementOrderEnum.ShieldWall)
+                    {
+                        Formation.SetArrangementOrder(ArrangementOrder.ArrangementOrderLine);
+                    }
                 }
-            }
 
-            // Enforce minimum 2 ranks deep on AI infantry + Anti-Wrap Width Brace against reckless charging mobs!
-            EnforceMinimumTwoRanksAndAntiWrap(Formation, Mission.Current.CurrentTime);
+                // Enforce minimum 2 ranks deep on AI infantry + Anti-Wrap Width Brace against reckless charging mobs!
+                EnforceMinimumTwoRanksAndAntiWrap(Formation, Mission.Current.CurrentTime);
+            }
+            catch (Exception ex)
+            {
+                if (!_hasLoggedError)
+                {
+                    _hasLoggedError = true;
+                    SubModule.Log("BehaviorSolidWallInfantry.TickOccasionally error: " + ex);
+                }
+            }
         }
 
         private float _lastRankFixTime;
@@ -366,7 +379,7 @@ namespace SolidWallCohesion
                 }
                 else
                 {
-                    float throwRange = ComputeFormationDynamicThrowRange(Formation);
+                    float throwRange = SolidWallCohesionBehavior.GetCachedFormationThrowRange(Formation);
                     if (edgeGap > throwRange)
                     {
                         _skirmishActiveSince = -999f;
@@ -602,13 +615,14 @@ namespace SolidWallCohesion
             }
 
             // --- CHECK ENTRY INTO JAVELIN VOLLEY FROM APPROACH OR ENGAGE LINE ---
-            if ((_state == WallState.Approach || _state == WallState.EngageLine) &&
+            if (!EnableInfantryAutoSkirmish &&
+                (_state == WallState.Approach || _state == WallState.EngageLine) &&
                 !_clashAnchored &&
                 AIDepleteProjectilesFirst &&
                 !_volleyCompleted &&
                 IsSignificantTarget(target) &&
                 edgeGap >= VolleyEnterEdgeMin &&
-                edgeGap <= VolleyEnterEdgeMax)
+                edgeGap <= SolidWallCohesionBehavior.GetCachedFormationThrowRange(Formation))
             {
                 int withAmmo, sampled, totalAmmo;
                 CountThrownAmmo(Formation, out withAmmo, out sampled, out totalAmmo);
@@ -1561,7 +1575,7 @@ namespace SolidWallCohesion
 
         internal static void ReleaseShieldForThrowers(Formation form)
         {
-            if (form == null)
+            if (form == null || form.FiringOrder.OrderEnum != FiringOrder.RangedWeaponUsageOrderEnum.FireAtWill)
             {
                 return;
             }
@@ -1570,7 +1584,6 @@ namespace SolidWallCohesion
             {
                 return;
             }
-            bool fireAtWill = form.FiringOrder.OrderEnum == FiringOrder.RangedWeaponUsageOrderEnum.FireAtWill;
             for (int i = 0; i < units.Count; i++)
             {
                 Agent a = units[i] as Agent;
@@ -1584,7 +1597,7 @@ namespace SolidWallCohesion
                     continue;
                 }
                 a.EnforceShieldUsage(Agent.UsageDirection.None);
-                if (fireAtWill && a.GetPrimaryWieldedItemIndex() != thrownSlot)
+                if (a.GetPrimaryWieldedItemIndex() != thrownSlot)
                 {
                     Agent.ActionCodeType act = a.GetCurrentActionType(1);
                     if (act == Agent.ActionCodeType.Idle ||

@@ -42,7 +42,6 @@ namespace SolidWallCohesion
         private static bool EnableInfantryAutoSkirmish { get { return Cfg == null || Cfg.EnableInfantryAutoSkirmish; } }
         private static float SkirmishArcherInfantryDist { get { return Cfg != null ? Cfg.SkirmishArcherInfantryDist : 100.0f; } }
         private static float SkirmishArcherCavalryDist { get { return Cfg != null ? Cfg.SkirmishArcherCavalryDist : 150.0f; } }
-        private static float SkirmishInfantryDist { get { return Cfg != null ? Cfg.SkirmishInfantryDist : 12.0f; } }
         private static bool KeepBowOnHoldFire { get { return Cfg == null || Cfg.KeepBowOnHoldFire; } }
 
         internal const byte WallStatusNeutral = 0;
@@ -69,6 +68,8 @@ namespace SolidWallCohesion
 
         // Thread-safe caches read by MovementOrder.GetPositionAux (worker threads) and BehaviorSolidWallInfantry
         private static readonly ConcurrentDictionary<Formation, float> CachedCombatGaps =
+            new ConcurrentDictionary<Formation, float>();
+        private static readonly ConcurrentDictionary<Formation, float> CachedFormationThrowRanges =
             new ConcurrentDictionary<Formation, float>();
         private static readonly ConcurrentDictionary<Formation, float> UnderMissileFireUntil =
             new ConcurrentDictionary<Formation, float>();
@@ -160,6 +161,19 @@ namespace SolidWallCohesion
             }
             float slider = MinCombatSpacing;
             return Math.Min(slider, 2.0f);
+        }
+
+        internal static float GetCachedFormationThrowRange(Formation form)
+        {
+            if (form != null)
+            {
+                float cached;
+                if (CachedFormationThrowRanges.TryGetValue(form, out cached))
+                {
+                    return cached;
+                }
+            }
+            return 18.0f;
         }
 
         internal static bool IsFormationUnderMissileThreat(Formation form, float now)
@@ -717,6 +731,7 @@ namespace SolidWallCohesion
             _deploySkirmishInitTimer = 0f;
             _holdFireBowTimer = 0f;
             CachedCombatGaps.Clear();
+            CachedFormationThrowRanges.Clear();
             UnderMissileFireUntil.Clear();
             AgentsInShieldWallMelee.Clear();
             LastFormationMeleeContactTime.Clear();
@@ -980,7 +995,7 @@ namespace SolidWallCohesion
                 }
                 else
                 {
-                    float throwRange = BehaviorSolidWallInfantry.ComputeFormationDynamicThrowRange(form);
+                    float throwRange = GetCachedFormationThrowRange(form);
                     if (trueFrontGap <= throwRange)
                     {
                         // Hold ground and deplete throwables (ZERO backpedal / ZERO maju-mundur!)
@@ -1197,6 +1212,7 @@ namespace SolidWallCohesion
 
                     float gap = ComputeFormationWeaponGapMainThread(form, maxSliderCap);
                     CachedCombatGaps[form] = gap;
+                    CachedFormationThrowRanges[form] = BehaviorSolidWallInfantry.ComputeFormationDynamicThrowRange(form);
                 }
             }
         }
@@ -1730,7 +1746,7 @@ namespace SolidWallCohesion
                                 formation.QuerySystem.ClosestSignificantlyLargeEnemyFormation != null &&
                                 formation.QuerySystem.ClosestSignificantlyLargeEnemyFormation.Formation != null)
                             {
-                                float throwRange = BehaviorSolidWallInfantry.ComputeFormationDynamicThrowRange(formation) + 4.0f;
+                                float throwRange = GetCachedFormationThrowRange(formation) + 4.0f;
                                 Vec2 closeEnemyPos = formation.QuerySystem.ClosestSignificantlyLargeEnemyFormation.Formation.CachedAveragePosition;
                                 if (agent.Position.AsVec2.DistanceSquared(closeEnemyPos) <= throwRange * throwRange)
                                 {
@@ -2773,8 +2789,6 @@ namespace SolidWallCohesion
             float now = Mission.CurrentTime;
             float archerInfDist = Math.Max(35.0f, SkirmishArcherInfantryDist);
             float archerCavDist = Math.Max(archerInfDist, SkirmishArcherCavalryDist);
-            float infSkirmishDist = Math.Max(6.0f, SkirmishInfantryDist);
-            float infSkirmishCavDist = infSkirmishDist * 1.6f;
 
             List<Formation> toRemove = null;
             HashSet<Formation> activeSet = new HashSet<Formation>();
@@ -2834,6 +2848,16 @@ namespace SolidWallCohesion
                             continue;
                         }
 
+                        // Never hijack an explicit Charge, Retreat, or FallBack order mid-run!
+                        MovementOrder.MovementOrderEnum curOrd = GetMovementOrderEnum(f);
+                        if (curOrd == MovementOrder.MovementOrderEnum.Charge ||
+                            curOrd == MovementOrder.MovementOrderEnum.ChargeToTarget ||
+                            curOrd == MovementOrder.MovementOrderEnum.Retreat ||
+                            curOrd == MovementOrder.MovementOrderEnum.FallBack)
+                        {
+                            continue;
+                        }
+
                         bool eligible = (EnableAIArcherAutoSkirmish && f.QuerySystem.IsRangedFormation && FormationHasRangedAmmo(f)) ||
                                         (EnableInfantryAutoSkirmish && f.QuerySystem.IsInfantryFormation && BehaviorSolidWallInfantry.HasThrownAmmoRemaining(f));
                         if (!eligible)
@@ -2875,8 +2899,8 @@ namespace SolidWallCohesion
 
                 bool isArcherClass = form.QuerySystem != null &&
                                      (form.QuerySystem.IsRangedFormation || form.QuerySystem.IsRangedCavalryFormation);
-                float myInfSafe = isArcherClass ? archerInfDist : infSkirmishDist;
-                float myCavSafe = isArcherClass ? archerCavDist : infSkirmishCavDist;
+                float myInfSafe = archerInfDist;
+                float myCavSafe = archerCavDist;
 
                 Vec2 myCenter = form.CachedAveragePosition;
 
@@ -2909,7 +2933,7 @@ namespace SolidWallCohesion
                         }
                     }
 
-                    float throwRange = BehaviorSolidWallInfantry.ComputeFormationDynamicThrowRange(form);
+                    float throwRange = GetCachedFormationThrowRange(form);
                     if (closestEnemyDist <= throwRange + 4.0f)
                     {
                         BehaviorSolidWallInfantry.ReleaseShieldForThrowers(form);

@@ -667,8 +667,18 @@ namespace SolidWallCohesion
                 arr == ArrangementOrder.ArrangementOrderEnum.Square ||
                 arr == ArrangementOrder.ArrangementOrderEnum.Circle)
             {
-                // Strict Shield Wall rank discipline: ZERO Charge moshpit, steady forward press & tight strike reach
-                hac.OverrideBehaviorParams(HumanAIComponent.AISimpleBehaviorKind.GoToPos, 0.85f, 0.70f, 9.5f, 1.65f, 18.0f);
+                ModSettings cfg = ModSettings.Instance;
+                bool organicWave = cfg == null || cfg.EnableOrganicWaveFrontline;
+                if (organicWave)
+                {
+                    // Tight disciplined Shield Wall with subtle local conformance (ZERO Charge moshpit)
+                    hac.OverrideBehaviorParams(HumanAIComponent.AISimpleBehaviorKind.GoToPos, 0.85f, 0.70f, 9.5f, 1.65f, 18.0f);
+                }
+                else
+                {
+                    // Ultra-rigid ruler-straight Shield Wall
+                    hac.OverrideBehaviorParams(HumanAIComponent.AISimpleBehaviorKind.GoToPos, 1.20f, 0.45f, 11.0f, 1.25f, 20.0f);
+                }
                 hac.OverrideBehaviorParams(HumanAIComponent.AISimpleBehaviorKind.Melee, 10.0f, tightReach, 2.5f, tightReach + 0.40f, 0.05f);
             }
             else
@@ -757,7 +767,7 @@ namespace SolidWallCohesion
                         form.QuerySystem.ClosestSignificantlyLargeEnemyFormationReadOnly != null &&
                         form.QuerySystem.ClosestSignificantlyLargeEnemyFormationReadOnly.Formation != null)
                     {
-                        float throwRange = BehaviorSolidWallInfantry.ComputeFormationDynamicThrowRange(form) + 4.0f;
+                        float throwRange = SolidWallCohesionBehavior.GetCachedFormationThrowRange(form) + 4.0f;
                         Vec2 enemyPos = form.QuerySystem.ClosestSignificantlyLargeEnemyFormationReadOnly.Formation.CachedAveragePosition;
                         if (__instance.Position.AsVec2.DistanceSquared(enemyPos) <= throwRange * throwRange)
                         {
