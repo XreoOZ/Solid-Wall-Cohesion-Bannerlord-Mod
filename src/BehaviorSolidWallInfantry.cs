@@ -50,6 +50,8 @@ namespace SolidWallCohesion
         private int _volleyLastAmmoCount;
         private bool _volleyCompleted;
         private bool _isHoldingShieldWall;
+        private bool _clashAnchored;
+        private float _clashAnchorLastContactTime = -999f;
 
         public BehaviorSolidWallInfantry(Formation formation)
             : base(formation)
@@ -87,6 +89,8 @@ namespace SolidWallCohesion
             _lastCommittedMovePos = WorldPosition.Invalid;
             _lastCommittedFacing = Vec2.Invalid;
             _engageHoldStartTime = -999f;
+            _clashAnchored = false;
+            _clashAnchorLastContactTime = -999f;
             _stateStartTime = Mission.Current != null ? Mission.Current.CurrentTime : 0f;
             CalculateCurrentOrder();
             Formation.SetMovementOrder(CurrentOrder);
@@ -103,6 +107,8 @@ namespace SolidWallCohesion
             _lastCommittedFacing = Vec2.Invalid;
             _volleyCompleted = false;
             _isHoldingShieldWall = false;
+            _clashAnchored = false;
+            _clashAnchorLastContactTime = -999f;
         }
 
         protected override float GetAiWeight()
@@ -190,6 +196,12 @@ namespace SolidWallCohesion
         private void EnforceMinimumTwoRanksAndAntiWrap(Formation form, float now)
         {
             if (form == null || !form.IsAIControlled || form.CountOfUnits < 10 || (now - _lastRankFixTime) < 2.5f)
+            {
+                return;
+            }
+
+            // NEVER reshuffle formation width mid-melee (reshuffling slots during clash causes sideways scissor crossing!)
+            if (_clashAnchored || (now - SolidWallCohesionBehavior.GetLastFormationMeleeContactTime(form)) <= 5.0f)
             {
                 return;
             }
@@ -291,6 +303,53 @@ namespace SolidWallCohesion
                                       Formation.QuerySystem.HasRecentlyTakenRangedDamage ||
                                       IsEnemyRangedWithin(Formation, ShieldWallRangedTriggerDist);
             bool withinInfantryTrigger = edgeGap <= ShieldWallInfantryTriggerDist;
+
+            // =================================================================
+            // MELEE ANCHOR LOCK (ELIMINATES SCISSOR-BLADE "X" CROSSING!):
+            // Once soldiers are physically fighting in melee contact, FREEZE the formation rectangle's
+            // center & facing completely so moving/adjusting by the player NEVER causes the AI wall
+            // to pivot or march its grid through the player's line!
+            // Individual soldiers still organically wave/conform locally via Organic Wave curves.
+            // Unlocks cleanly ONLY when the enemy genuinely disengages far away (> 5.5m, no melee contact for 2.2s).
+            // =================================================================
+            bool hasPhysicalMeleeContact = HasActiveFrontlineContact(Formation, 3.4f);
+            if (hasPhysicalMeleeContact)
+            {
+                _clashAnchorLastContactTime = now;
+                if (!_clashAnchored)
+                {
+                    _clashAnchored = true;
+                    _state = WallState.EngageLine;
+                    _isHoldingShieldWall = true;
+                    _lastCommittedMovePos = MakeSafeWorldPosition(Mission.Current.Scene, myCenter, Formation);
+                    if (!_lastCommittedFacing.IsValid)
+                    {
+                        Vec2 curDir = Formation.Direction;
+                        _lastCommittedFacing = (curDir.IsValid && curDir.LengthSquared > 0.01f) ? curDir.Normalized() : dirToEnemy;
+                    }
+                }
+            }
+            else if (_clashAnchored)
+            {
+                float sinceContact = now - _clashAnchorLastContactTime;
+                if (sinceContact >= 2.2f && edgeGap > 4.5f)
+                {
+                    _clashAnchored = false;
+                }
+            }
+
+            if (_clashAnchored)
+            {
+                _isHoldingShieldWall = true;
+                if (!_lastCommittedMovePos.IsValid)
+                {
+                    _lastCommittedMovePos = MakeSafeWorldPosition(Mission.Current.Scene, myCenter, Formation);
+                }
+                CurrentOrder = MovementOrder.MovementOrderMove(_lastCommittedMovePos);
+                Vec2 frozenFacing = _lastCommittedFacing.IsValid ? _lastCommittedFacing : dirToEnemy;
+                CurrentFacingOrder = FacingOrder.FacingOrderLookAtDirection(frozenFacing);
+                return;
+            }
 
             // =================================================================
             // COORDINATED FLANK-WING LOGIC (SMALL REGIMENTS NEVER SUICIDE AHEAD!)
@@ -628,9 +687,25 @@ namespace SolidWallCohesion
                 return;
             }
 
-            // CASE 2: Main regiment IS engaging the enemy front -> SWING AROUND & ENVELOP THE ENEMY'S FLANK!
-            float enemyHalfWidth = Clamp(enemy.Width * 0.5f, 4.0f, 28.0f);
-            float wingLateral = enemyHalfWidth + myHalfDepth + combatGap + 1.5f;
+            // CASE 2: Main regiment IS engaging the enemy front!
+            // If the enemy wall is MUCH WIDER than our main wall (e.g. 300-man wide line vs our 100+25+25),
+            // DO NOT try to march sideways across the face of a 75m wall (which causes an X crossing!).
+            // Instead, LOCK ONTO OUR MAIN WALL'S LEFT/RIGHT SHOULDERS in parallel to extend our frontline cleanly!
+            float mainWallFacingLenSq = mainAlly.Direction.LengthSquared;
+            Vec2 parallelMainFacing = mainWallFacingLenSq > 0.01f ? mainAlly.Direction.Normalized() : dirMainToEnemy;
+            if (enemy.Width > mainAlly.Width * 1.20f)
+            {
+                Vec2 mainRight = parallelMainFacing.RightVec();
+                if (mainRight.LengthSquared > 0.001f) mainRight.Normalize();
+                float shoulderOffset = (mainAlly.Width * 0.5f) + (Formation.Width * 0.5f) + 1.8f;
+                Vec2 shoulderPos = mainCenter + (mainRight * sideSign) * shoulderOffset;
+                CommitMoveWithDeadband(shoulderPos, parallelMainFacing);
+                return;
+            }
+
+            // Otherwise (equal/narrower enemy): SWING CLEANLY OUTSIDE the true unclamped enemy flank edge!
+            float enemyHalfWidth = Clamp(enemy.Width * 0.5f, 4.0f, 75.0f);
+            float wingLateral = enemyHalfWidth + myHalfDepth + combatGap + 1.8f;
 
             // Check if we are already out past the enemy's flank edge
             float myLateralProj = Vec2.DotProduct(myCenter - enemyCenter, flankDir);
@@ -638,10 +713,10 @@ namespace SolidWallCohesion
 
             Vec2 flankTarget;
             Vec2 flankFacing;
-            if (myLateralProj < enemyHalfWidth * 0.85f && myForwardProj < -3.0f)
+            if (myLateralProj < enemyHalfWidth * 0.90f && myForwardProj < -3.0f)
             {
                 // Stage 1 of flank: swing wide outside the enemy's flank corner first (don't walk across their shields!)
-                flankTarget = enemyCenter + flankDir * (wingLateral + 4.0f) - dirMainToEnemy * (enemyHalfExtent + 3.0f);
+                flankTarget = enemyCenter + flankDir * (wingLateral + 4.5f) - dirMainToEnemy * (enemyHalfExtent + 3.5f);
                 flankFacing = dirMyToEnemy;
             }
             else
@@ -653,6 +728,50 @@ namespace SolidWallCohesion
             }
 
             CommitMoveWithDeadband(flankTarget, flankFacing);
+        }
+
+        internal static bool HasActiveFrontlineContact(Formation form, float contactRadius)
+        {
+            if (form == null || form.Team == null || Mission.Current == null)
+            {
+                return false;
+            }
+
+            var units = form.UnitsWithoutLooseDetachedOnes;
+            if (units == null || units.Count == 0)
+            {
+                return false;
+            }
+
+            int sampled = 0;
+            int inContact = 0;
+            int step = Math.Max(1, units.Count / 20);
+            MBList<Agent> buf = new MBList<Agent>();
+
+            for (int i = 0; i < units.Count; i += step)
+            {
+                Agent a = units[i] as Agent;
+                if (a == null || !a.IsActive() || !a.IsHuman || a.HasMount)
+                {
+                    continue;
+                }
+
+                sampled++;
+                buf.Clear();
+                Mission.Current.GetNearbyEnemyAgents(a.Position.AsVec2, contactRadius, form.Team, buf);
+                for (int j = 0; j < buf.Count; j++)
+                {
+                    Agent en = buf[j];
+                    if (en != null && en.IsActive() && en.IsHuman && !en.HasMount)
+                    {
+                        inContact++;
+                        break;
+                    }
+                }
+            }
+
+            // At least 2 sampled units (or >= 10% of sampled frontline) physically within 3.4m of enemy infantry
+            return sampled > 0 && (inContact >= 2 || (inContact * 100 >= sampled * 10));
         }
 
         private static int DetermineWingSideSign(Formation wing, Formation mainAlly, Vec2 dirMainToEnemy)

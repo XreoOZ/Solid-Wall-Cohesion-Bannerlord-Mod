@@ -822,7 +822,8 @@ namespace SolidWallCohesion
                         return;
                     }
 
-                    // Check frontal arc! Side/rear flanks (dot < 0.20) BYPASS the frontal wall brace!
+                    // Arc check: interior shoulder-supported soldiers are protected against side hits too (only rear is open);
+                    // edge/isolated soldiers only frontally. Real flanking (hitting wall ends / rear) still bypasses!
                     if (!IsFrontalAttackAgainstWall(attacker, victim))
                     {
                         return;
@@ -841,11 +842,13 @@ namespace SolidWallCohesion
 
                     if (b.InflictedDamage > 0)
                     {
-                        float redPct = cfg != null ? cfg.WallFrontalDamageReduction : 20;
+                        float redPct = cfg != null ? cfg.WallFrontalDamageReduction : 30;
                         if (vicStatus == SolidWallCohesionBehavior.WallStatusBracedShieldWall)
                         {
                             redPct += 5.0f; // Extra interlocked shield brace bonus
                         }
+                        // Depth / pushing support from ranks directly behind (+5% each, max +10%)
+                        redPct += 5.0f * SolidWallCohesionBehavior.GetAgentRearSupportCount(victim.Index);
                         redPct *= braceScale;
                         if (redPct > 55.0f) redPct = 55.0f;
                         if (redPct < 0.0f) redPct = 0.0f;
@@ -889,7 +892,7 @@ namespace SolidWallCohesion
                                      b.WeaponRecord.WeaponClass == WeaponClass.TwoHandedPolearm ||
                                      b.WeaponRecord.WeaponClass == WeaponClass.LowGripPolearm;
 
-                    float bonusPct = cfg != null ? cfg.WallCounterDamageBonus : 20;
+                    float bonusPct = cfg != null ? cfg.WallCounterDamageBonus : 30;
                     if (isPolearm)
                     {
                         bonusPct += 8.0f; // Spears/pikes counter reckless frontal charges!
@@ -905,7 +908,7 @@ namespace SolidWallCohesion
                     combatLogData.InflictedDamage = newDmg;
 
                     // Physical Knockback & Stagger stops reckless chargers from shoving through an intact shield wall!
-                    float kbBase = cfg != null ? cfg.WallKnockbackChance : 32;
+                    float kbBase = cfg != null ? cfg.WallKnockbackChance : 40;
                     if (isPolearm)
                     {
                         kbBase += 10.0f;
@@ -949,13 +952,15 @@ namespace SolidWallCohesion
                 return 1.0f;
             }
 
+            // Discipline scales the wall bonus by troop quality, but never cripples it:
+            // equal-tier fights stay ~1.0, so "same quality, organised vs reckless" is decided by organisation.
             int level = wallAgent.Character.Level;
-            if (level <= 6) return 0.72f;   // Tier 1 peasant levy
-            if (level <= 11) return 0.85f;  // Tier 2 militia / footman
-            if (level <= 16) return 0.95f;  // Tier 3 regular soldier
+            if (level <= 6) return 0.88f;   // Tier 1 peasant levy
+            if (level <= 11) return 0.94f;  // Tier 2 militia / footman
+            if (level <= 16) return 1.00f;  // Tier 3 regular soldier
             if (level <= 21) return 1.05f;  // Tier 4 veteran
-            if (level <= 26) return 1.15f;  // Tier 5 elite
-            return 1.25f;                   // Tier 6 top elite / noble
+            if (level <= 26) return 1.10f;  // Tier 5 elite
+            return 1.15f;                   // Tier 6 top elite / noble
         }
 
         private static bool IsFrontalAttackAgainstWall(Agent opponent, Agent wallAgent)
@@ -971,8 +976,10 @@ namespace SolidWallCohesion
                 ? wallAgent.Formation.Direction.Normalized()
                 : wallAgent.LookDirection.AsVec2.Normalized();
 
-            // >= 0.20f corresponds to ~ +/- 78 degree frontal arc; genuine flanks/rear (< 0.20) bypass wall brace!
-            return Vec2.DotProduct(wallFacing, toOpponent) >= 0.20f;
+            // Interior (shoulder-supported) soldiers: protected up to ~110 deg each side (only rear open).
+            // Edge / isolated soldiers: ~78 deg frontal arc, so genuine flanking of the wall ends still bypasses.
+            float threshold = SolidWallCohesionBehavior.IsAgentInteriorWallSoldier(wallAgent.Index) ? -0.35f : 0.20f;
+            return Vec2.DotProduct(wallFacing, toOpponent) >= threshold;
         }
     }
 

@@ -43,9 +43,9 @@ namespace SolidWallCohesion
 
         // 5. Anti-Charge Wall Superiority (v3.5)
         private bool _enableAntiChargeWall = true;
-        private int _wallFrontalDamageReduction = 20;
-        private int _wallCounterDamageBonus = 20;
-        private int _wallKnockbackChance = 32;
+        private int _wallFrontalDamageReduction = 30;
+        private int _wallCounterDamageBonus = 30;
+        private int _wallKnockbackChance = 40;
         private float _chargeExhaustionMoraleShock = 0.6f;
         private bool _enableAntiWrapWidthBrace = true;
         private bool _enableOrganicWaveFrontline = true;

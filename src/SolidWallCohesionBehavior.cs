@@ -78,6 +78,9 @@ namespace SolidWallCohesion
             new ConcurrentDictionary<Formation, float>();
         private static readonly ConcurrentDictionary<Formation, float> FormationAllyToEnemyPowerRatio =
             new ConcurrentDictionary<Formation, float>();
+        // bit 0x80 = interior (shoulder-supported); low bits = rear supporter count (0..2)
+        private static readonly ConcurrentDictionary<int, byte> AgentWallSupport =
+            new ConcurrentDictionary<int, byte>();
 
         private float _postDeployTimer;
         private float _playerEngageTimer;
@@ -108,6 +111,8 @@ namespace SolidWallCohesion
         private readonly HashSet<Formation> _playerEngagingFormations = new HashSet<Formation>();
         private readonly Dictionary<Formation, WorldPosition> _playerEngageLastPos = new Dictionary<Formation, WorldPosition>();
         private readonly Dictionary<Formation, float> _playerEngageHoldStart = new Dictionary<Formation, float>();
+        private readonly HashSet<Formation> _playerClashAnchored = new HashSet<Formation>();
+        private readonly Dictionary<Formation, float> _playerClashLastContact = new Dictionary<Formation, float>();
         private readonly Random _warcryRng = new Random();
 
         public override MissionBehaviorType BehaviorType
@@ -163,6 +168,61 @@ namespace SolidWallCohesion
         internal static bool IsAgentBoggedOnWall(int agentIndex)
         {
             return AgentsBoggedOnWall.ContainsKey(agentIndex);
+        }
+
+        internal static bool IsAgentInteriorWallSoldier(int agentIndex)
+        {
+            byte s;
+            return AgentWallSupport.TryGetValue(agentIndex, out s) && (s & 0x80) != 0;
+        }
+
+        internal static int GetAgentRearSupportCount(int agentIndex)
+        {
+            byte s;
+            return AgentWallSupport.TryGetValue(agentIndex, out s) ? (s & 0x7F) : 0;
+        }
+
+        private byte ComputeWallSupport(Agent agent, Formation formation)
+        {
+            Vec2 pos = agent.Position.AsVec2;
+            Vec2 facing = formation.Direction;
+            if (!facing.IsValid || facing.LengthSquared < 0.01f)
+            {
+                facing = agent.LookDirection.AsVec2;
+            }
+            facing.Normalize();
+            Vec2 right = facing.RightVec();
+
+            int shoulders = 0;
+            int rear = 0;
+            _nearbyBuffer.Clear();
+            Mission.GetNearbyAllyAgents(pos, 3.0f, agent.Team, _nearbyBuffer);
+            for (int i = 0; i < _nearbyBuffer.Count; i++)
+            {
+                Agent o = _nearbyBuffer[i];
+                if (o == null || o == agent || !o.IsActive() || !o.IsHuman || o.HasMount || o.Formation != formation)
+                {
+                    continue;
+                }
+                Vec2 d = o.Position.AsVec2 - pos;
+                float fwd = Vec2.DotProduct(d, facing);
+                float lat = Math.Abs(Vec2.DotProduct(d, right));
+                if (Math.Abs(fwd) <= 1.0f && lat <= 2.4f)
+                {
+                    shoulders++;
+                }
+                else if (fwd < -0.6f && fwd >= -2.8f && lat <= 1.4f)
+                {
+                    rear++;
+                }
+            }
+
+            byte result = (byte)Math.Min(2, rear);
+            if (shoulders >= 2)
+            {
+                result |= 0x80;
+            }
+            return result;
         }
 
         internal static float GetFormationWallBraceStrength(Formation form)
@@ -349,6 +409,8 @@ namespace SolidWallCohesion
                         _playerEngagingFormations.Remove(form);
                         _playerEngageLastPos.Remove(form);
                         _playerEngageHoldStart.Remove(form);
+                        _playerClashAnchored.Remove(form);
+                        _playerClashLastContact.Remove(form);
                     }
 
                     if (orderType == OrderType.FallBack)
@@ -424,6 +486,7 @@ namespace SolidWallCohesion
                 AgentsInShieldWallMelee.TryRemove(affectedAgent.Index, out ignored);
                 AgentWallStatus.TryRemove(affectedAgent.Index, out ignored);
                 AgentsBoggedOnWall.TryRemove(affectedAgent.Index, out ignored);
+                AgentWallSupport.TryRemove(affectedAgent.Index, out ignored);
             }
         }
 
@@ -447,12 +510,15 @@ namespace SolidWallCohesion
             _playerEngagingFormations.Clear();
             _playerEngageLastPos.Clear();
             _playerEngageHoldStart.Clear();
+            _playerClashAnchored.Clear();
+            _playerClashLastContact.Clear();
             CachedCombatGaps.Clear();
             UnderMissileFireUntil.Clear();
             AgentsInShieldWallMelee.Clear();
             LastFormationMeleeContactTime.Clear();
             AgentWallStatus.Clear();
             AgentsBoggedOnWall.Clear();
+            AgentWallSupport.Clear();
             FormationWallBraceStrength.Clear();
             FormationAllyToEnemyPowerRatio.Clear();
             _allyWallCount = 0;
@@ -603,6 +669,8 @@ namespace SolidWallCohesion
                     _playerEngagingFormations.Remove(toRemove[i]);
                     _playerEngageLastPos.Remove(toRemove[i]);
                     _playerEngageHoldStart.Remove(toRemove[i]);
+                    _playerClashAnchored.Remove(toRemove[i]);
+                    _playerClashLastContact.Remove(toRemove[i]);
                 }
             }
         }
@@ -646,6 +714,37 @@ namespace SolidWallCohesion
             float myFrontProj = BehaviorSolidWallInfantry.MeasureCorridorFrontProjection(form, enemyCenter, wallFacing, corridorHalfW);
             float enemyFrontProj = BehaviorSolidWallInfantry.MeasureCorridorFrontProjection(enemy, enemyCenter, -wallFacing, corridorHalfW);
             float trueFrontGap = centerNormalDist - myFrontProj - enemyFrontProj;
+
+            // MELEE ANCHOR LOCK FOR PLAYER ENGAGE:
+            // Once our soldiers are physically clashing in melee (<= 3.4m), FREEZE the formation's anchor & facing!
+            // Stops both formations from shifting/rotating their rectangles into an X whenever either side moves slightly.
+            // Individual wing/pocket soldiers still curve forward organically via Organic Wave curves.
+            bool hasContact = BehaviorSolidWallInfantry.HasActiveFrontlineContact(form, 3.4f);
+            if (hasContact)
+            {
+                _playerClashLastContact[form] = now;
+                if (!_playerClashAnchored.Contains(form))
+                {
+                    _playerClashAnchored.Add(form);
+                    WorldPosition anchorWp = BehaviorSolidWallInfantry.MakeSafeWorldPosition(Mission.Scene, myCenter, form);
+                    if (anchorWp.IsValid && anchorWp.GetNavMesh() != UIntPtr.Zero)
+                    {
+                        form.SetMovementOrder(MovementOrder.MovementOrderMove(anchorWp));
+                        _playerEngageLastPos[form] = anchorWp;
+                    }
+                }
+                return;
+            }
+            else if (_playerClashAnchored.Contains(form))
+            {
+                float lastC;
+                _playerClashLastContact.TryGetValue(form, out lastC);
+                if ((now - lastC) < 2.2f || trueFrontGap <= 4.5f)
+                {
+                    return;
+                }
+                _playerClashAnchored.Remove(form);
+            }
 
             // Detect if the enemy is genuinely backing away (ignore knockback/shuffle jitter when already chest-to-chest!)
             float enemyAwaySpeed = Vec2.DotProduct(enemy.CachedCurrentVelocity, wallFacing);
@@ -1135,6 +1234,10 @@ namespace SolidWallCohesion
                                          curOrderEnum == MovementOrder.MovementOrderEnum.Retreat;
 
                 // Classify agent's live Wall Discipline status for v3.5 Anti-Charge Wall Superiority
+                // During active clash the wall organically waves, so cohesion requirement is relaxed (1 close ally + 4 support)
+                bool inClashNow = (Mission.CurrentTime - GetLastFormationMeleeContactTime(formation)) <= 5.0f;
+                int minClose = inClashNow ? 1 : 2;
+                int minSupport = inClashNow ? 4 : 5;
                 byte wallStatus = WallStatusNeutral;
                 if (isField && EnableAntiChargeWall)
                 {
@@ -1146,8 +1249,8 @@ namespace SolidWallCohesion
                              !isLooseOrScatter &&
                              !farFromRegiment &&
                              formation.CountOfUnits >= 10 &&
-                             closeAllies >= 2 &&
-                             supportAllies >= 5)
+                             closeAllies >= minClose &&
+                             supportAllies >= minSupport)
                     {
                         ArrangementOrder.ArrangementOrderEnum arrEnum = formation.ArrangementOrder.OrderEnum;
                         if (arrEnum == ArrangementOrder.ArrangementOrderEnum.ShieldWall ||
@@ -1163,6 +1266,19 @@ namespace SolidWallCohesion
                     }
                 }
                 AgentWallStatus[agent.Index] = wallStatus;
+
+                // Mutual-support snapshot for wall soldiers:
+                //  - interior (>= 2 shoulder neighbours within 2.4m) -> protected against side hits too (only rear is open)
+                //  - rear supporters (same-formation allies directly behind within 2.8m) -> pushing depth bonus
+                if (wallStatus == WallStatusBracedShieldWall || wallStatus == WallStatusDisciplinedLine)
+                {
+                    AgentWallSupport[agent.Index] = ComputeWallSupport(agent, formation);
+                }
+                else
+                {
+                    byte ignoredSup;
+                    AgentWallSupport.TryRemove(agent.Index, out ignoredSup);
+                }
 
                 bool isPlayerSide = agent.Team != null && (agent.Team.IsPlayerTeam || agent.Team.IsPlayerAlly);
                 if (wallStatus == WallStatusBracedShieldWall || wallStatus == WallStatusDisciplinedLine)
@@ -1385,7 +1501,8 @@ namespace SolidWallCohesion
                     if (toCharger.LengthSquared > 0.01f)
                     {
                         toCharger.Normalize();
-                        if (Vec2.DotProduct(wallDir, toCharger) >= 0.15f)
+                        float arc = IsAgentInteriorWallSoldier(enemy.Index) ? -0.35f : 0.15f;
+                        if (Vec2.DotProduct(wallDir, toCharger) >= arc)
                         {
                             count++;
                         }
@@ -1931,10 +2048,13 @@ namespace SolidWallCohesion
                         !form.IsAIControlled ||
                         form.CountOfUnits < 10 ||
                         form.QuerySystem == null ||
-                        !form.QuerySystem.IsInfantryFormation)
+                        !form.QuerySystem.IsInfantryFormation ||
+                        (now - GetLastFormationMeleeContactTime(form)) <= 5.0f)
                     {
                         continue;
                     }
+
+                    // NEVER reshuffle formation width during active melee clash (prevents sideways scissor crossing!)
 
                     ArrangementOrder.ArrangementOrderEnum arr = form.ArrangementOrder.OrderEnum;
                     if (arr != ArrangementOrder.ArrangementOrderEnum.ShieldWall && arr != ArrangementOrder.ArrangementOrderEnum.Line)
@@ -1997,10 +2117,13 @@ namespace SolidWallCohesion
                         !form.IsAIControlled ||
                         form.CountOfUnits < 10 ||
                         form.QuerySystem == null ||
-                        !form.QuerySystem.IsInfantryFormation)
+                        !form.QuerySystem.IsInfantryFormation ||
+                        (now - GetLastFormationMeleeContactTime(form)) <= 5.0f)
                     {
                         continue;
                     }
+
+                    // NEVER reshuffle formation width during active melee clash (prevents sideways scissor crossing!)
 
                     if (form.CountOfUnits > opposingCount * 1.10f && form.Width >= opposingInfantryWidth)
                     {
