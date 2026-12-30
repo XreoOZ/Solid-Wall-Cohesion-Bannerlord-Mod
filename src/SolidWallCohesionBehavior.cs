@@ -2824,7 +2824,7 @@ namespace SolidWallCohesion
                 activeSet.Add(f);
             }
 
-            // 8-second safe-from-melee timeout: auto-re-enable Skirmish for eligible formations not manually turned OFF
+            // 8-second safe-from-melee timeout: auto-re-enable Skirmish for AI/delegated formations not manually turned OFF
             if (isField && (EnableAIArcherAutoSkirmish || EnableInfantryAutoSkirmish))
             {
                 var safeTeams = Mission.Teams;
@@ -2840,6 +2840,7 @@ namespace SolidWallCohesion
                     {
                         Formation f = forms[i];
                         if (f == null ||
+                            !f.IsAIControlled ||
                             f.CountOfUnits < 5 ||
                             f.QuerySystem == null ||
                             IsFormationSkirmishing(f) ||
@@ -2877,10 +2878,6 @@ namespace SolidWallCohesion
                         if ((now - lastBusy) >= 8.0f)
                         {
                             SetFormationSkirmishing(f, true);
-                            if (!f.IsAIControlled)
-                            {
-                                InformationManager.DisplayMessage(new InformationMessage("Safe for 8s - Skirmish ON"));
-                            }
                         }
                     }
                 }
