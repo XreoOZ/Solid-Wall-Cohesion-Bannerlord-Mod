@@ -1157,15 +1157,18 @@ namespace SolidWallCohesion
     internal sealed class SkirmishVisualOrderSet : VisualOrderSet
     {
         private readonly ToggleSkirmishVisualOrder _order = new ToggleSkirmishVisualOrder();
+        private bool _isInitializing;
 
         public SkirmishVisualOrderSet()
         {
+            _isInitializing = true;
             AddOrder(_order);
+            _isInitializing = false;
         }
 
         public override bool IsSoloOrder
         {
-            get { return true; }
+            get { return !_isInitializing; }
         }
 
         public override string StringId
