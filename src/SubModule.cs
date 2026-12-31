@@ -101,31 +101,13 @@ namespace SolidWallCohesion
             return true;
         }
 
-        [HarmonyPrefix]
-        [HarmonyPatch("ManageFormationCounts", new Type[] { })]
-        private static bool ManageFormationCountsNoArgsPrefix(TacticComponent __instance)
-        {
-            if (__instance != null && ShouldPreservePlayerFormations(__instance.Team))
-            {
-                return false;
-            }
-            return true;
-        }
-
+        // Note: Parameterless ManageFormationCounts() and AssignTacticFormations1121() MUST run so
+        // TacticComponent binds _mainInfantry, _archers, _leftCavalry, _rightCavalry, and _rangedCavalry;
+        // actual splitting/merging/transfers are already blocked by ManageFormationCounts(int,int,int,int),
+        // SplitFormationClassIntoGivenNumber, ConsolidateFormations, and PreventAITransferOnPlayerTeamPatch.
         [HarmonyPrefix]
         [HarmonyPatch("ManageFormationCounts", new Type[] { typeof(int), typeof(int), typeof(int), typeof(int) })]
         private static bool ManageFormationCountsArgsPrefix(TacticComponent __instance)
-        {
-            if (__instance != null && ShouldPreservePlayerFormations(__instance.Team))
-            {
-                return false;
-            }
-            return true;
-        }
-
-        [HarmonyPrefix]
-        [HarmonyPatch("AssignTacticFormations1121")]
-        private static bool AssignTacticFormations1121Prefix(TacticComponent __instance)
         {
             if (__instance != null && ShouldPreservePlayerFormations(__instance.Team))
             {
@@ -486,6 +468,12 @@ namespace SolidWallCohesion
     [HarmonyPatch(typeof(Formation), "SetControlledByAI")]
     internal static class DelegateCommandSyncPatch
     {
+        private static readonly PropertyInfo TeamAICurrentTacticProp =
+            typeof(TeamAIComponent).GetProperty("CurrentTactic", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        private static readonly MethodInfo TeamAIMakeDecisionMethod =
+            typeof(TeamAIComponent).GetMethod("MakeDecision", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static bool _isSyncingTeamAI;
+
         [HarmonyPostfix]
         [HarmonyPriority(Priority.Last)]
         private static void Postfix(Formation __instance, bool isControlledByAI)
@@ -503,6 +491,25 @@ namespace SolidWallCohesion
 
                 AIInfantryBehaviorGuard.EnsureSolidWallBehaviorAdded(__instance);
                 SolidWallCohesionBehavior.OnFormationDelegatedToAI(__instance);
+
+                if (!_isSyncingTeamAI && __instance.Team != null && __instance.Team.TeamAI != null)
+                {
+                    _isSyncingTeamAI = true;
+                    try
+                    {
+                        if (TeamAICurrentTacticProp != null &&
+                            TeamAICurrentTacticProp.GetValue(__instance.Team.TeamAI, null) == null &&
+                            TeamAIMakeDecisionMethod != null)
+                        {
+                            TeamAIMakeDecisionMethod.Invoke(__instance.Team.TeamAI, null);
+                        }
+                        __instance.Team.TeamAI.TickOccasionally();
+                    }
+                    finally
+                    {
+                        _isSyncingTeamAI = false;
+                    }
+                }
             }
             catch (Exception ex)
             {
@@ -1324,42 +1331,6 @@ namespace SolidWallCohesion
         }
     }
 
-    [HarmonyPatch(typeof(Agent), "TryToWieldWeaponInSlot")]
-    internal static class BlockMeleeFlickerDuringHoldFirePatch
-    {
-        [HarmonyPrefix]
-        private static bool Prefix(Agent __instance, EquipmentIndex slotIndex)
-        {
-            try
-            {
-                if (__instance == null || !__instance.IsAIControlled || __instance.IsMainAgent || !__instance.IsHuman || __instance.Formation == null || __instance.Equipment == null)
-                {
-                    return true;
-                }
-                if (!SolidWallCohesionBehavior.ShouldBlockMeleeSwapInHoldFire(__instance.Formation))
-                {
-                    return true;
-                }
-                EquipmentIndex bowSlot = SolidWallCohesionBehavior.FindBowOrCrossbowSlotWithAmmo(__instance);
-                if (bowSlot == EquipmentIndex.None || slotIndex == bowSlot)
-                {
-                    return true;
-                }
-                Agent target = __instance.GetTargetAgent();
-                if (target != null && target.IsActive() && target.IsHuman &&
-                    __instance.Position.AsVec2.DistanceSquared(target.Position.AsVec2) <= 42.25f)
-                {
-                    return true;
-                }
-                return false;
-            }
-            catch
-            {
-                return true;
-            }
-        }
-    }
-
     internal sealed class UseMeleeVisualOrder : VisualOrder
     {
         public UseMeleeVisualOrder()
@@ -1390,7 +1361,10 @@ namespace SolidWallCohesion
 
         protected override bool? OnGetFormationHasOrder(Formation formation)
         {
-            return SolidWallCohesionBehavior.IsFormationUseMelee(formation);
+            return formation != null &&
+                   (SolidWallCohesionBehavior.IsFormationUseMelee(formation) ||
+                    (formation.FiringOrder.OrderEnum == FiringOrder.RangedWeaponUsageOrderEnum.HoldYourFire &&
+                     !SolidWallCohesionBehavior.IsFormationHoldFireAim(formation)));
         }
     }
 
@@ -1483,8 +1457,9 @@ namespace SolidWallCohesion
 
         protected override bool? OnGetFormationHasOrder(Formation formation)
         {
-            if (formation == null) return false;
-            return formation.FiringOrder.OrderEnum == FiringOrder.RangedWeaponUsageOrderEnum.FireAtWill &&
+            return formation != null &&
+                   formation.FiringOrder.OrderEnum == FiringOrder.RangedWeaponUsageOrderEnum.FireAtWill &&
+                   !SolidWallCohesionBehavior.IsFormationHoldFireAim(formation) &&
                    !SolidWallCohesionBehavior.IsFormationInVolleyRelease(formation);
         }
     }

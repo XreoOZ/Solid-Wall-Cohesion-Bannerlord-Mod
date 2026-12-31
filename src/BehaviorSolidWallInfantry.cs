@@ -683,6 +683,57 @@ namespace SolidWallCohesion
                 }
                 else
                 {
+                    // SMART SCENARIO: ArcherVolleyDuel -> Hold protective Shield Wall screening line
+                    // (~16m ahead of allied archers, NEVER walking backward if already ahead!)
+                    // while archers deliver synchronized volleys. Breaks immediately if enemy closes <= 36m or charges.
+                    if (edgeGap > 36.0f &&
+                        edgeGap <= 135.0f &&
+                        !SolidWallCohesionBehavior.IsFormationCharging(target) &&
+                        SolidWallCohesionBehavior.ShouldInfantryScreenForArchers(Formation))
+                    {
+                        Formation bestArchers = null;
+                        int bestArcherCount = 0;
+                        if (Formation.Team != null && Formation.Team.FormationsIncludingEmpty != null)
+                        {
+                            var teamForms = Formation.Team.FormationsIncludingEmpty;
+                            for (int tf = 0; tf < teamForms.Count; tf++)
+                            {
+                                Formation af = teamForms[tf];
+                                if (af != null && af.CountOfUnits >= 5 && af.QuerySystem != null && af.QuerySystem.IsRangedFormation)
+                                {
+                                    if (af.CountOfUnits > bestArcherCount)
+                                    {
+                                        bestArcherCount = af.CountOfUnits;
+                                        bestArchers = af;
+                                    }
+                                }
+                            }
+                        }
+
+                        _isHoldingShieldWall = true;
+                        Vec2 screenTarget = myCenter;
+                        if (bestArchers != null)
+                        {
+                            Vec2 archerCenter = bestArchers.CachedAveragePosition;
+                            float aheadOfArchers = Vec2.DotProduct(myCenter - archerCenter, dirToEnemy);
+                            if (aheadOfArchers < 14.0f)
+                            {
+                                float stepForward = Math.Min(16.0f, 16.0f - aheadOfArchers);
+                                screenTarget = myCenter + dirToEnemy * stepForward;
+                                _holdPos = WorldPosition.Invalid;
+                                WorldPosition screenWp = MakeSafeWorldPosition(Mission.Current.Scene, screenTarget, Formation);
+                                CurrentOrder = MovementOrder.MovementOrderMove(screenWp);
+                                CurrentFacingOrder = FacingOrder.FacingOrderLookAtDirection(approachFacing);
+                                return;
+                            }
+                        }
+
+                        WorldPosition holdScreenWp = GetOrCreateHoldPosition(screenTarget);
+                        CurrentOrder = MovementOrder.MovementOrderMove(holdScreenWp);
+                        CurrentFacingOrder = FacingOrder.FacingOrderLookAtDirection(approachFacing);
+                        return;
+                    }
+
                     float deviation = Formation.CachedFormationIntegrityData.DeviationOfPositionsExcludeFarAgents;
                     float legDist = deviation > 4.5f ? 10.0f : 26.0f;
                     Vec2 engageCenter = ComputeEngagementCenter(enemyCenter, approachFacing, enemyHalfExtent, myHalfDepth, combatGap);
@@ -719,13 +770,28 @@ namespace SolidWallCohesion
                 ? _lastCommittedFacing
                 : ComputeAcyclicWallFacing(Formation, target, dirToEnemy, centerDist);
 
-            // CORRIDOR-FILTERED FRONT PROJECTION:
-            // When 150 men face a 70m-wide 300-man line, ONLY measure enemy soldiers inside our front corridor
-            // so far-flank wings never distort the frontline distance or pull the wall into an X!
-            float centerNormalDist = Vec2.DotProduct(enemyCenter - myCenter, wallFacing);
-            float myFrontProj = MeasureCorridorFrontProjection(Formation, myCenter, wallFacing, Formation.Width * 0.5f + 8.0f);
-            float enemyFrontProj = MeasureCorridorFrontProjection(target, myCenter, -wallFacing, Math.Max(10.0f, Formation.Width * 0.5f + 5.0f));
-            float trueFrontGap = centerNormalDist - myFrontProj - enemyFrontProj;
+            // WING-AWARE CORRIDOR FRONT PROJECTION (Left, Center, Right — ANTI-WING KISSING!):
+            // Measures enemy gap across Center plus Left/Right wings (when Width >= 10m) and returns the minimum gap
+            // so one wing never kisses/overlaps while the other stays far away.
+            float leftGap, rightGap;
+            float trueFrontGap = MeasureWingAwareFrontGap(Formation, target, myCenter, enemyCenter, wallFacing, out leftGap, out rightGap);
+            if (!_clashAnchored && trueFrontGap > combatGap * 0.5f && trueFrontGap <= 18.0f)
+            {
+                float wingDiff = Math.Abs(leftGap - rightGap);
+                if (wingDiff > 1.2f)
+                {
+                    Vec2 wRight = wallFacing.RightVec();
+                    if (wRight.LengthSquared > 0.001f)
+                    {
+                        wRight.Normalize();
+                        float tiltAngle = Clamp((wingDiff - 1.0f) * 0.04f, 0f, 0.14f);
+                        // Rotate facing so the farther wing swings forward toward the enemy and the closer wing eases back
+                        // (verified against Vec2.RightVec() = (y, -x): tilting facing toward +wRight pushes -wRight/left forward!)
+                        Vec2 tiltDir = leftGap > rightGap ? wRight : (-wRight);
+                        wallFacing = (wallFacing + tiltDir * tiltAngle).Normalized();
+                    }
+                }
+            }
 
             // Detect if the opposing formation is genuinely backing away (e.g. FallBack baiting or kiting)
             float enemyAwaySpeed = Vec2.DotProduct(target.CachedCurrentVelocity, wallFacing);
@@ -778,11 +844,12 @@ namespace SolidWallCohesion
             float pushThreshold = effectiveCombatGap + Math.Max(0.15f, brakeMargin);
             if (!enemyBackingUp && trueFrontGap <= pushThreshold)
             {
-                if (_engageHoldStartTime < 0f)
+                bool justEnteredHold = _engageHoldStartTime < 0f;
+                if (justEnteredHold)
                 {
                     _engageHoldStartTime = now;
                 }
-                // Hold current ground firmly — NEVER backpedal, NEVER walk into kissing range!
+                // Hold current ground firmly — NEVER give in / ratchet backward on small pushback or casualties!
                 if (!_lastCommittedMovePos.IsValid)
                 {
                     _lastCommittedMovePos = MakeSafeWorldPosition(Mission.Current.Scene, myCenter, Formation);
@@ -790,7 +857,7 @@ namespace SolidWallCohesion
                 else
                 {
                     float committedAhead = Vec2.DotProduct(_lastCommittedMovePos.AsVec2 - myCenter, wallFacing);
-                    if (committedAhead > 0.35f)
+                    if ((justEnteredHold && committedAhead > 0.35f) || committedAhead > 2.2f)
                     {
                         _lastCommittedMovePos = MakeSafeWorldPosition(Mission.Current.Scene, myCenter, Formation);
                     }
@@ -1135,6 +1202,106 @@ namespace SolidWallCohesion
         /// filtered strictly to soldiers inside the lateral corridor centered on `corridorOrigin`.
         /// Prevents wide 300-man flank wings from distorting frontline distance against a 150-man wall!
         /// </summary>
+        internal static bool TryMeasureCorridorFrontProjection(Formation form, Vec2 corridorOrigin, Vec2 axis, float corridorHalfWidth, out float projection)
+        {
+            projection = 1.0f;
+            if (form == null)
+            {
+                return false;
+            }
+
+            Vec2 center = form.CachedAveragePosition;
+            var units = form.UnitsWithoutLooseDetachedOnes;
+            if (units == null || units.Count == 0)
+            {
+                return false;
+            }
+
+            Vec2 rightVec = axis.RightVec();
+            if (rightVec.LengthSquared > 0.001f)
+            {
+                rightVec.Normalize();
+            }
+
+            List<float> corridorProjs = new List<float>(32);
+            int step = Math.Max(1, units.Count / 64);
+            for (int i = 0; i < units.Count; i += step)
+            {
+                Agent a = units[i] as Agent;
+                if (a == null || !a.IsActive() || !a.IsHuman || a.HasMount)
+                {
+                    continue;
+                }
+
+                Vec2 pos = a.Position.AsVec2;
+                float latDist = Math.Abs(Vec2.DotProduct(pos - corridorOrigin, rightVec));
+                if (latDist <= corridorHalfWidth)
+                {
+                    corridorProjs.Add(Vec2.DotProduct(pos - center, axis));
+                }
+            }
+
+            if (corridorProjs.Count < 2)
+            {
+                return false;
+            }
+
+            corridorProjs.Sort();
+            int p65 = (int)(corridorProjs.Count * 0.65f);
+            if (p65 < 0) p65 = 0;
+            if (p65 >= corridorProjs.Count) p65 = corridorProjs.Count - 1;
+            projection = Clamp(corridorProjs[p65], 0.4f, 6.5f);
+            return true;
+        }
+
+        internal static float MeasureWingAwareFrontGap(
+            Formation me,
+            Formation enemy,
+            Vec2 myCenter,
+            Vec2 enemyCenter,
+            Vec2 wallFacing,
+            out float leftGap,
+            out float rightGap)
+        {
+            float centerNormalDist = Vec2.DotProduct(enemyCenter - myCenter, wallFacing);
+            float centerHalfW = Math.Max(10.0f, Math.Min(me.Width, enemy.Width) * 0.5f + 5.0f);
+            float myCenterProj = MeasureCorridorFrontProjection(me, myCenter, wallFacing, centerHalfW);
+            float enemyCenterProj = MeasureCorridorFrontProjection(enemy, myCenter, -wallFacing, centerHalfW);
+            float centerGap = centerNormalDist - myCenterProj - enemyCenterProj;
+
+            leftGap = centerGap;
+            rightGap = centerGap;
+
+            if (me.Width >= 10.0f)
+            {
+                Vec2 wallRight = wallFacing.RightVec();
+                if (wallRight.LengthSquared > 0.001f)
+                {
+                    wallRight.Normalize();
+                    float wingOffset = Clamp(me.Width * 0.35f, 4.0f, 18.0f);
+                    float bandHalf = Math.Max(4.0f, me.Width * 0.22f);
+
+                    Vec2 leftOrigin = myCenter - wallRight * wingOffset;
+                    float myLeftProj, enemyLeftProj;
+                    if (TryMeasureCorridorFrontProjection(me, leftOrigin, wallFacing, bandHalf, out myLeftProj) &&
+                        TryMeasureCorridorFrontProjection(enemy, leftOrigin, -wallFacing, bandHalf, out enemyLeftProj))
+                    {
+                        leftGap = centerNormalDist - myLeftProj - enemyLeftProj;
+                    }
+
+                    Vec2 rightOrigin = myCenter + wallRight * wingOffset;
+                    float myRightProj, enemyRightProj;
+                    if (TryMeasureCorridorFrontProjection(me, rightOrigin, wallFacing, bandHalf, out myRightProj) &&
+                        TryMeasureCorridorFrontProjection(enemy, rightOrigin, -wallFacing, bandHalf, out enemyRightProj))
+                    {
+                        rightGap = centerNormalDist - myRightProj - enemyRightProj;
+                    }
+                }
+            }
+
+            return Math.Min(centerGap, Math.Min(leftGap, rightGap));
+        }
+
         internal static float MeasureCorridorFrontProjection(Formation form, Vec2 corridorOrigin, Vec2 axis, float corridorHalfWidth)
         {
             if (form == null)

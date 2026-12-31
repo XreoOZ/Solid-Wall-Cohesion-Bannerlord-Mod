@@ -109,8 +109,24 @@ namespace SolidWallCohesion
             new ConcurrentDictionary<Formation, byte>();
         private static readonly ConcurrentDictionary<Formation, float> VolleyFireReleaseUntil =
             new ConcurrentDictionary<Formation, float>();
+        internal enum TeamTacticalScenario
+        {
+            None,
+            ArcherVolleyDuel,
+            InfantryPushUnderArchers,
+            CounterChargeBrace,
+            FlankAndPin,
+            DefensiveAttrition
+        }
+
         private static readonly ConcurrentDictionary<Formation, byte> UseMeleeFormations =
             new ConcurrentDictionary<Formation, byte>();
+        private static readonly ConcurrentDictionary<Team, TeamTacticalScenario> TeamScenarios =
+            new ConcurrentDictionary<Team, TeamTacticalScenario>();
+        private static readonly Dictionary<Formation, float> ArcherVolleyHoldUntil =
+            new Dictionary<Formation, float>();
+        private static readonly HashSet<int> ScavengingAgents = new HashSet<int>();
+        private static readonly HashSet<int> HoldFireSuppressedAgents = new HashSet<int>();
         private static readonly object KillLossLock = new object();
 
         private float _postDeployTimer;
@@ -122,6 +138,10 @@ namespace SolidWallCohesion
         private float _warcryTimer;
         private float _skirmishTimer;
         private float _deploySkirmishInitTimer;
+        private float _holdFireTimer;
+        private float _rankSortTimer;
+        private float _scenarioTimer;
+        private float _scavengeTimer;
         private float _nextWarcryInterval = 1.6f;
         private bool _hasLoggedError;
         private OrderController _subscribedOrderController;
@@ -341,6 +361,32 @@ namespace SolidWallCohesion
             return form != null && SkirmishingFormations.ContainsKey(form);
         }
 
+        private static void ReleaseHoldFireSuppression(Agent agent)
+        {
+            if (agent != null && agent.IsActive() && HoldFireSuppressedAgents.Remove(agent.Index))
+            {
+                agent.SetAutomaticTargetSelection(true);
+                agent.SetScriptedFlags(agent.GetScriptedFlags() & ~Agent.AIScriptedFrameFlags.NoAttack);
+            }
+        }
+
+        private static void ReleaseFormationHoldFireSuppression(Formation form)
+        {
+            if (form == null)
+            {
+                return;
+            }
+            var units = form.UnitsWithoutLooseDetachedOnes;
+            if (units == null)
+            {
+                return;
+            }
+            for (int i = 0; i < units.Count; i++)
+            {
+                ReleaseHoldFireSuppression(units[i] as Agent);
+            }
+        }
+
         internal static void SetFormationUseMelee(Formation form)
         {
             if (form == null)
@@ -352,6 +398,7 @@ namespace SolidWallCohesion
             HoldFireAimFormations.TryRemove(form, out ignoredB);
             VolleyFireReleaseUntil.TryRemove(form, out ignoredF);
             UseMeleeFormations[form] = 1;
+            ReleaseFormationHoldFireSuppression(form);
             form.SetFiringOrder(FiringOrder.FiringOrderHoldYourFire);
         }
 
@@ -366,7 +413,9 @@ namespace SolidWallCohesion
             UseMeleeFormations.TryRemove(form, out ignoredB);
             VolleyFireReleaseUntil.TryRemove(form, out ignoredF);
             HoldFireAimFormations[form] = 1;
-            form.SetFiringOrder(FiringOrder.FiringOrderHoldYourFire);
+            // Keep FiringOrder as FireAtWill so native C++ naturally holds the bow equipped
+            // without ever fighting for melee every tick!
+            form.SetFiringOrder(FiringOrder.FiringOrderFireAtWill);
         }
 
         internal static void TriggerSynchronizedVolleyFire(Formation form)
@@ -378,8 +427,9 @@ namespace SolidWallCohesion
             byte ignoredB;
             HoldFireAimFormations.TryRemove(form, out ignoredB);
             UseMeleeFormations.TryRemove(form, out ignoredB);
+            ReleaseFormationHoldFireSuppression(form);
             float now = Mission.Current != null ? Mission.Current.CurrentTime : 0f;
-            VolleyFireReleaseUntil[form] = now + 2.2f;
+            VolleyFireReleaseUntil[form] = now + 3.0f;
             form.SetFiringOrder(FiringOrder.FiringOrderFireAtWill);
         }
 
@@ -394,6 +444,7 @@ namespace SolidWallCohesion
             HoldFireAimFormations.TryRemove(form, out ignoredB);
             VolleyFireReleaseUntil.TryRemove(form, out ignoredF);
             UseMeleeFormations.TryRemove(form, out ignoredB);
+            ReleaseFormationHoldFireSuppression(form);
             form.SetFiringOrder(FiringOrder.FiringOrderFireAtWill);
         }
 
@@ -412,19 +463,14 @@ namespace SolidWallCohesion
             return form != null && VolleyFireReleaseUntil.ContainsKey(form);
         }
 
-        internal static bool ShouldBlockMeleeSwapInHoldFire(Formation form)
+        internal static bool ShouldInfantryScreenForArchers(Formation form)
         {
-            if (form == null)
+            if (form == null || !form.IsAIControlled || form.Team == null)
             {
                 return false;
             }
-            if (HoldFireAimFormations.ContainsKey(form))
-            {
-                return true;
-            }
-            return KeepBowOnHoldFire &&
-                   form.FiringOrder.OrderEnum == FiringOrder.RangedWeaponUsageOrderEnum.HoldYourFire &&
-                   !UseMeleeFormations.ContainsKey(form);
+            TeamTacticalScenario sc;
+            return TeamScenarios.TryGetValue(form.Team, out sc) && sc == TeamTacticalScenario.ArcherVolleyDuel;
         }
 
         internal static void GetFormationRecentKillLoss(Formation form, float now, float windowSeconds, out int kills, out int losses)
@@ -721,6 +767,11 @@ namespace SolidWallCohesion
                         }
                     }
 
+                    if (orderType == OrderType.FireAtWill)
+                    {
+                        SetFormationFireAtWill(form);
+                    }
+
                     if (orderType == OrderType.FallBack)
                     {
                         // Keep shields pointed directly at the enemy while falling back
@@ -850,6 +901,10 @@ namespace SolidWallCohesion
             AutoSkirmishInitialized.Clear();
             _skirmishTimer = 0f;
             _deploySkirmishInitTimer = 0f;
+            _holdFireTimer = 0f;
+            _rankSortTimer = 0f;
+            _scenarioTimer = 0f;
+            _scavengeTimer = 0f;
             CachedCombatGaps.Clear();
             CachedFormationThrowRanges.Clear();
             UnderMissileFireUntil.Clear();
@@ -869,6 +924,10 @@ namespace SolidWallCohesion
             HoldFireAimFormations.Clear();
             VolleyFireReleaseUntil.Clear();
             UseMeleeFormations.Clear();
+            HoldFireSuppressedAgents.Clear();
+            TeamScenarios.Clear();
+            ArcherVolleyHoldUntil.Clear();
+            ScavengingAgents.Clear();
             lock (KillLossLock)
             {
                 FormationRecentKills.Clear();
@@ -1036,9 +1095,43 @@ namespace SolidWallCohesion
                     }
                 }
 
-                if (HoldFireAimFormations.Count > 0 || KeepBowOnHoldFire)
+                if (HoldFireAimFormations.Count > 0 || HoldFireSuppressedAgents.Count > 0)
                 {
-                    UpdateHoldFireKeepBowsReady();
+                    _holdFireTimer += dt;
+                    if (_holdFireTimer >= 0.20f)
+                    {
+                        _holdFireTimer = 0f;
+                        UpdateHoldFireKeepBowsReady();
+                    }
+                }
+                else
+                {
+                    _holdFireTimer = 0f;
+                }
+
+                if (isField)
+                {
+                    float nowTime = Mission.CurrentTime;
+                    _rankSortTimer += dt;
+                    if (_rankSortTimer >= 3.0f)
+                    {
+                        _rankSortTimer = 0f;
+                        UpdateInfantryRankSorting(nowTime);
+                    }
+
+                    _scenarioTimer += dt;
+                    if (_scenarioTimer >= 1.5f)
+                    {
+                        _scenarioTimer = 0f;
+                        UpdateTeamTacticalScenarios(nowTime);
+                    }
+
+                    _scavengeTimer += dt;
+                    if (_scavengeTimer >= 2.0f)
+                    {
+                        _scavengeTimer = 0f;
+                        UpdateSafeArcherScavenging(nowTime);
+                    }
                 }
 
                 if (ShowMoraleBar)
@@ -1126,13 +1219,24 @@ namespace SolidWallCohesion
             Vec2 wallFacing = BehaviorSolidWallInfantry.ComputeAcyclicWallFacing(form, enemy, dir, dist);
             float combatGap = GetCachedFormationCombatGap(form);
 
-            // Corridor-filtered frontline gap anchored on the smaller/opposing enemy wall center
-            // so a super-wide 300-man player line never gets distorted by its far flank tips!
-            float corridorHalfW = Math.Max(10.0f, Math.Min(form.Width, enemy.Width) * 0.5f + 5.0f);
-            float centerNormalDist = Vec2.DotProduct(enemyCenter - myCenter, wallFacing);
-            float myFrontProj = BehaviorSolidWallInfantry.MeasureCorridorFrontProjection(form, enemyCenter, wallFacing, corridorHalfW);
-            float enemyFrontProj = BehaviorSolidWallInfantry.MeasureCorridorFrontProjection(enemy, enemyCenter, -wallFacing, corridorHalfW);
-            float trueFrontGap = centerNormalDist - myFrontProj - enemyFrontProj;
+            // Wing-aware corridor frontline gap (Left, Center, Right — ANTI-WING KISSING!)
+            float leftGap, rightGap;
+            float trueFrontGap = BehaviorSolidWallInfantry.MeasureWingAwareFrontGap(form, enemy, myCenter, enemyCenter, wallFacing, out leftGap, out rightGap);
+            if (!_playerClashAnchored.Contains(form) && trueFrontGap > combatGap * 0.5f && trueFrontGap <= 18.0f)
+            {
+                float wingDiff = Math.Abs(leftGap - rightGap);
+                if (wingDiff > 1.2f)
+                {
+                    Vec2 wRight = wallFacing.RightVec();
+                    if (wRight.LengthSquared > 0.001f)
+                    {
+                        wRight.Normalize();
+                        float tiltAngle = Math.Max(0f, Math.Min(0.14f, (wingDiff - 1.0f) * 0.04f));
+                        Vec2 tiltDir = leftGap > rightGap ? wRight : (-wRight);
+                        wallFacing = (wallFacing + tiltDir * tiltAngle).Normalized();
+                    }
+                }
+            }
 
             if (IsFormationSkirmishing(form))
             {
@@ -1222,7 +1326,8 @@ namespace SolidWallCohesion
             // Hold ONLY when enemy is NOT backing away AND we are already inside melee strike reach
             if (!enemyBackingUp && trueFrontGap <= pushThreshold)
             {
-                if (!_playerEngageHoldStart.ContainsKey(form))
+                bool justEnteredHold = !_playerEngageHoldStart.ContainsKey(form);
+                if (justEnteredHold)
                 {
                     _playerEngageHoldStart[form] = now;
                 }
@@ -1233,7 +1338,7 @@ namespace SolidWallCohesion
                 if (!needPlant)
                 {
                     float committedAhead = Vec2.DotProduct(curLast.AsVec2 - myCenter, wallFacing);
-                    if (committedAhead > 0.35f)
+                    if ((justEnteredHold && committedAhead > 0.35f) || committedAhead > 2.2f)
                     {
                         needPlant = true;
                     }
@@ -1356,19 +1461,13 @@ namespace SolidWallCohesion
                 return 0.90f;
             }
 
-            // Sample up to 64 active infantrymen and scale directly from actual equipped WeaponLength (including RBM!):
-            // Prioritize CURRENTLY WIELDED melee weapon length so short-sword/axe troops close right in
-            // instead of stopping at a long spear's distance they aren't holding.
-            //   - 0.85m sword -> ~0.53m
-            //   - 1.00m sword -> ~0.62m
-            //   - 1.60m spear -> ~0.99m
-            //   - 2.10m spear -> ~1.30m
-            //   - 2.80m pike  -> ~1.74m
-            //   - 3.80m pike  -> ~2.36m
-            // Taking the minimum effective reach ensures even a single short-melee soldier in a mixed formation
-            // can close in and fight back rather than standing out of reach getting killed.
-            float minDist = float.MaxValue;
-            int sampledCount = 0;
+            // Prefer sampling active infantrymen in Rank 0-1 (front line only!) so back-rank shieldless/short-melee
+            // troops sorted to the rear never pull the entire Shield Wall into kissing range.
+            // Falls back to all sampled units if fewer than 3 front-rank soldiers are found.
+            LineFormation line = form.Arrangement as LineFormation;
+            bool filterFrontRanks = line != null && line.RankCount >= 2;
+            List<float> frontDists = new List<float>(48);
+            List<float> allDists = new List<float>(64);
             int step = Math.Max(1, units.Count / 64);
             for (int i = 0; i < units.Count; i += step)
             {
@@ -1397,21 +1496,27 @@ namespace SolidWallCohesion
                     effectiveDist = realLen * 0.75f;
                 }
 
-                if (effectiveDist < 0.45f) effectiveDist = 0.45f;
-                if (effectiveDist > 2.60f) effectiveDist = 2.60f;
-                sampledCount++;
-                if (effectiveDist < minDist)
+                if (effectiveDist < 0.50f) effectiveDist = 0.50f;
+                if (effectiveDist > 2.50f) effectiveDist = 2.50f;
+                allDists.Add(effectiveDist);
+
+                if (filterFrontRanks && ((IFormationUnit)a).FormationRankIndex <= 1)
                 {
-                    minDist = effectiveDist;
+                    frontDists.Add(effectiveDist);
                 }
             }
 
-            if (sampledCount == 0)
+            List<float> strikeDists = (filterFrontRanks && frontDists.Count >= 3) ? frontDists : allDists;
+            if (strikeDists.Count == 0)
             {
                 return 0.90f;
             }
 
-            return minDist;
+            strikeDists.Sort();
+            int p20Index = (int)(strikeDists.Count * 0.20f);
+            if (p20Index < 0) p20Index = 0;
+            if (p20Index >= strikeDists.Count) p20Index = strikeDists.Count - 1;
+            return strikeDists[p20Index];
         }
 
         private static float GetLongestPureMeleeReachMeters(Agent agent)
@@ -3342,7 +3447,26 @@ namespace SolidWallCohesion
 
         private void UpdateHoldFireKeepBowsReady()
         {
-            if (Mission == null || Mission.Teams == null)
+            if (Mission == null)
+            {
+                return;
+            }
+
+            if (HoldFireAimFormations.Count == 0)
+            {
+                if (HoldFireSuppressedAgents.Count > 0 && Mission.Agents != null)
+                {
+                    var allAgents = Mission.Agents;
+                    for (int i = 0; i < allAgents.Count; i++)
+                    {
+                        ReleaseHoldFireSuppression(allAgents[i]);
+                    }
+                    HoldFireSuppressedAgents.Clear();
+                }
+                return;
+            }
+
+            if (Mission.Teams == null)
             {
                 return;
             }
@@ -3364,15 +3488,14 @@ namespace SolidWallCohesion
                     {
                         continue;
                     }
-                    bool explicitAim = HoldFireAimFormations.ContainsKey(form);
-                    if (!explicitAim)
+
+                    if (!HoldFireAimFormations.ContainsKey(form))
                     {
-                        if (!KeepBowOnHoldFire ||
-                            form.FiringOrder.OrderEnum != FiringOrder.RangedWeaponUsageOrderEnum.HoldYourFire ||
-                            UseMeleeFormations.ContainsKey(form))
+                        if (HoldFireSuppressedAgents.Count > 0)
                         {
-                            continue;
+                            ReleaseFormationHoldFireSuppression(form);
                         }
+                        continue;
                     }
 
                     var units = form.UnitsWithoutLooseDetachedOnes;
@@ -3392,12 +3515,14 @@ namespace SolidWallCohesion
                         CommonAIComponent ai = agent.CommonAIComponent;
                         if (ai != null && (ai.IsRetreating || ai.IsPanicked))
                         {
+                            ReleaseHoldFireSuppression(agent);
                             continue;
                         }
 
                         EquipmentIndex bowSlot = FindBowOrCrossbowSlotWithAmmo(agent);
                         if (bowSlot == EquipmentIndex.None)
                         {
+                            ReleaseHoldFireSuppression(agent);
                             continue;
                         }
 
@@ -3415,16 +3540,23 @@ namespace SolidWallCohesion
                             }
                         }
 
-                        if (!enemyInMeleeDanger)
+                        if (enemyInMeleeDanger)
                         {
-                            if (agent.GetPrimaryWieldedItemIndex() != bowSlot)
+                            ReleaseHoldFireSuppression(agent);
+                        }
+                        else
+                        {
+                            // Suppress firing cleanly without fighting C++ weapon selection
+                            // (FiringOrder stays FireAtWill so the bow stays naturally equipped!)
+                            agent.SetAutomaticTargetSelection(false);
+                            agent.InvalidateTargetAgent();
+                            agent.SetScriptedFlags(agent.GetScriptedFlags() | Agent.AIScriptedFrameFlags.NoAttack);
+                            HoldFireSuppressedAgents.Add(agent.Index);
+
+                            if (agent.GetPrimaryWieldedItemIndex() != bowSlot &&
+                                agent.GetCurrentActionType(1) != Agent.ActionCodeType.EquipUnequip)
                             {
-                                agent.TryToWieldWeaponInSlot(bowSlot, Agent.WeaponWieldActionType.Instant, false);
-                            }
-                            if (explicitAim)
-                            {
-                                // Hold drawn/ready posture so archers loose simultaneously on "FIRE!"
-                                agent.MovementFlags |= Agent.MovementControlFlag.AttackDown;
+                                agent.TryToWieldWeaponInSlot(bowSlot, Agent.WeaponWieldActionType.WithAnimation, false);
                             }
                         }
                     }
@@ -3475,6 +3607,587 @@ namespace SolidWallCohesion
             }
 
             return hasMatchingAmmo ? bowSlot : EquipmentIndex.None;
+        }
+
+        private static int GetFrontRankPriority(Agent a)
+        {
+            if (a == null || a.Equipment == null)
+            {
+                return 0;
+            }
+
+            bool hasShield = false;
+            bool hasPolearm = false;
+            for (int s = (int)EquipmentIndex.Weapon0; s <= (int)EquipmentIndex.Weapon3; s++)
+            {
+                MissionWeapon w = a.Equipment[(EquipmentIndex)s];
+                if (w.IsEmpty || w.Item == null)
+                {
+                    continue;
+                }
+                if (w.Item.ItemType == ItemObject.ItemTypeEnum.Shield ||
+                    (w.CurrentUsageItem != null && w.CurrentUsageItem.IsShield))
+                {
+                    hasShield = true;
+                    continue;
+                }
+                if (!IsRangedThrowableOrBannerItem(w.Item) &&
+                    w.CurrentUsageItem != null &&
+                    w.CurrentUsageItem.IsMeleeWeapon &&
+                    !w.CurrentUsageItem.IsRangedWeapon &&
+                    w.CurrentUsageItem.WeaponLength > 0)
+                {
+                    float realLen = w.CurrentUsageItem.GetRealWeaponLength();
+                    if (realLen <= 0.05f) realLen = w.CurrentUsageItem.WeaponLength / 100.0f;
+                    if (w.CurrentUsageItem.IsPolearm || realLen >= 1.50f)
+                    {
+                        hasPolearm = true;
+                    }
+                }
+            }
+
+            if (hasShield && hasPolearm) return 3;
+            if (hasShield) return 2;
+            if (hasPolearm) return 1;
+            return 0;
+        }
+
+        private void UpdateInfantryRankSorting(float now)
+        {
+            if (Mission == null || Mission.Teams == null)
+            {
+                return;
+            }
+
+            var teams = Mission.Teams;
+            for (int t = 0; t < teams.Count; t++)
+            {
+                Team team = teams[t];
+                if (team == null || !team.IsValid || team.FormationsIncludingEmpty == null)
+                {
+                    continue;
+                }
+
+                var forms = team.FormationsIncludingEmpty;
+                for (int f = 0; f < forms.Count; f++)
+                {
+                    Formation form = forms[f];
+                    if (form == null || form.CountOfUnits < 10 || form.QuerySystem == null || !form.QuerySystem.IsInfantryFormation)
+                    {
+                        continue;
+                    }
+
+                    LineFormation line = form.Arrangement as LineFormation;
+                    if (line == null || line.RankCount < 2)
+                    {
+                        continue;
+                    }
+
+                    ArrangementOrder.ArrangementOrderEnum arr = form.ArrangementOrder.OrderEnum;
+                    if (arr != ArrangementOrder.ArrangementOrderEnum.ShieldWall && arr != ArrangementOrder.ArrangementOrderEnum.Line)
+                    {
+                        continue;
+                    }
+
+                    if ((now - GetLastFormationMeleeContactTime(form)) <= 6.0f)
+                    {
+                        continue;
+                    }
+
+                    Formation enemy = BehaviorSolidWallInfantry.FindPrimaryEnemyFormation(form);
+                    if (enemy != null && enemy.CountOfUnits > 0)
+                    {
+                        float dist = form.CachedAveragePosition.Distance(enemy.CachedAveragePosition);
+                        float edge = dist - form.Depth * 0.5f - enemy.Depth * 0.5f;
+                        if (edge <= 10.0f)
+                        {
+                            continue;
+                        }
+                    }
+
+                    var units = form.UnitsWithoutLooseDetachedOnes;
+                    if (units == null || units.Count == 0)
+                    {
+                        continue;
+                    }
+
+                    int frontRankLimit = line.RankCount >= 3 ? 2 : 1;
+                    List<KeyValuePair<Agent, int>> frontUnits = new List<KeyValuePair<Agent, int>>(units.Count);
+                    List<KeyValuePair<Agent, int>> backUnits = new List<KeyValuePair<Agent, int>>(units.Count);
+
+                    for (int i = 0; i < units.Count; i++)
+                    {
+                        Agent a = units[i] as Agent;
+                        if (a == null || !a.IsActive() || !a.IsHuman || a.HasMount)
+                        {
+                            continue;
+                        }
+                        int rank = ((IFormationUnit)a).FormationRankIndex;
+                        if (rank < 0)
+                        {
+                            continue;
+                        }
+                        int prio = GetFrontRankPriority(a);
+                        if (rank < frontRankLimit)
+                        {
+                            frontUnits.Add(new KeyValuePair<Agent, int>(a, prio));
+                        }
+                        else
+                        {
+                            backUnits.Add(new KeyValuePair<Agent, int>(a, prio));
+                        }
+                    }
+
+                    if (frontUnits.Count == 0 || backUnits.Count == 0)
+                    {
+                        continue;
+                    }
+
+                    frontUnits.Sort(delegate(KeyValuePair<Agent, int> x, KeyValuePair<Agent, int> y) { return x.Value.CompareTo(y.Value); });
+                    backUnits.Sort(delegate(KeyValuePair<Agent, int> x, KeyValuePair<Agent, int> y) { return y.Value.CompareTo(x.Value); });
+
+                    int maxSwaps = Math.Min(16, Math.Min(frontUnits.Count, backUnits.Count));
+                    for (int s = 0; s < maxSwaps; s++)
+                    {
+                        if (frontUnits[s].Value >= backUnits[s].Value)
+                        {
+                            break;
+                        }
+                        line.SwitchUnitLocations(frontUnits[s].Key, backUnits[s].Key);
+                    }
+                }
+            }
+        }
+
+        private void UpdateTeamTacticalScenarios(float now)
+        {
+            if (Mission == null || Mission.Teams == null)
+            {
+                return;
+            }
+
+            var teams = Mission.Teams;
+            for (int t = 0; t < teams.Count; t++)
+            {
+                Team team = teams[t];
+                if (team == null || !team.IsValid || team.FormationsIncludingEmpty == null)
+                {
+                    continue;
+                }
+
+                float allyRangedPower = 0f;
+                float allyTotalPower = 0f;
+                int allyArchersWithAmmo = 0;
+                int allyArchersTotal = 0;
+
+                float enemyRangedPower = 0f;
+                float enemyTotalPower = 0f;
+                float minInfEdgeGap = float.MaxValue;
+                bool enemyChargingWithin55m = false;
+
+                var allyForms = team.FormationsIncludingEmpty;
+                for (int f = 0; f < allyForms.Count; f++)
+                {
+                    Formation af = allyForms[f];
+                    if (af == null || af.CountOfUnits <= 0 || af.QuerySystem == null)
+                    {
+                        continue;
+                    }
+                    allyTotalPower += af.QuerySystem.FormationPower;
+                    if (af.QuerySystem.IsRangedFormation)
+                    {
+                        allyRangedPower += af.QuerySystem.FormationPower;
+                        var units = af.UnitsWithoutLooseDetachedOnes;
+                        if (units != null && units.Count > 0)
+                        {
+                            int sampled = 0;
+                            int withAmmo = 0;
+                            int step = Math.Max(1, units.Count / 32);
+                            for (int u = 0; u < units.Count; u += step)
+                            {
+                                Agent a = units[u] as Agent;
+                                if (a == null || !a.IsActive() || !a.IsHuman)
+                                {
+                                    continue;
+                                }
+                                sampled++;
+                                if (FindBowOrCrossbowSlotWithAmmo(a) != EquipmentIndex.None)
+                                {
+                                    withAmmo++;
+                                }
+                            }
+                            allyArchersTotal += af.CountOfUnits;
+                            if (sampled > 0)
+                            {
+                                allyArchersWithAmmo += (withAmmo * af.CountOfUnits) / sampled;
+                            }
+                        }
+                    }
+                }
+
+                for (int ot = 0; ot < teams.Count; ot++)
+                {
+                    Team other = teams[ot];
+                    if (other == null || !other.IsValid || !team.IsEnemyOf(other) || other.FormationsIncludingEmpty == null)
+                    {
+                        continue;
+                    }
+
+                    var enemyForms = other.FormationsIncludingEmpty;
+                    for (int efIdx = 0; efIdx < enemyForms.Count; efIdx++)
+                    {
+                        Formation ef = enemyForms[efIdx];
+                        if (ef == null || ef.CountOfUnits <= 0 || ef.QuerySystem == null)
+                        {
+                            continue;
+                        }
+                        enemyTotalPower += ef.QuerySystem.FormationPower;
+                        if (ef.QuerySystem.IsRangedFormation)
+                        {
+                            enemyRangedPower += ef.QuerySystem.FormationPower;
+                        }
+
+                        bool efCharging = ef.CountOfUnits >= 8 && IsFormationCharging(ef);
+                        for (int afIdx = 0; afIdx < allyForms.Count; afIdx++)
+                        {
+                            Formation af = allyForms[afIdx];
+                            if (af == null || af.CountOfUnits <= 0 || af.QuerySystem == null)
+                            {
+                                continue;
+                            }
+                            float centerD = af.CachedAveragePosition.Distance(ef.CachedAveragePosition);
+                            if (efCharging && centerD <= 55.0f)
+                            {
+                                enemyChargingWithin55m = true;
+                            }
+                            if (af.QuerySystem.IsInfantryFormation && (ef.QuerySystem.IsInfantryFormation || ef.QuerySystem.IsCavalryFormation))
+                            {
+                                float edgeGap = Math.Max(0f, centerD - af.Depth * 0.5f - ef.Depth * 0.5f);
+                                if (edgeGap < minInfEdgeGap)
+                                {
+                                    minInfEdgeGap = edgeGap;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                TeamTacticalScenario scenario;
+                if (enemyChargingWithin55m || minInfEdgeGap <= 28.0f)
+                {
+                    scenario = TeamTacticalScenario.CounterChargeBrace;
+                }
+                else if (allyArchersWithAmmo >= 8 &&
+                         allyArchersWithAmmo * 100 >= Math.Max(1, allyArchersTotal) * 25 &&
+                         (allyRangedPower >= enemyRangedPower * 0.85f || minInfEdgeGap > 65.0f) &&
+                         minInfEdgeGap > 35.0f)
+                {
+                    scenario = TeamTacticalScenario.ArcherVolleyDuel;
+                }
+                else if ((enemyRangedPower > allyRangedPower * 1.35f && enemyRangedPower > 15.0f) || allyArchersWithAmmo < 8)
+                {
+                    scenario = TeamTacticalScenario.InfantryPushUnderArchers;
+                }
+                else if (allyTotalPower < enemyTotalPower * 0.78f)
+                {
+                    scenario = TeamTacticalScenario.DefensiveAttrition;
+                }
+                else
+                {
+                    scenario = TeamTacticalScenario.FlankAndPin;
+                }
+
+                TeamScenarios[team] = scenario;
+
+                // Apply synchronized volley cycles strictly to AI-controlled archer formations (Enemy AI + Delegate Command F6)
+                for (int f = 0; f < allyForms.Count; f++)
+                {
+                    Formation form = allyForms[f];
+                    if (form == null || form.CountOfUnits <= 0 || !form.IsAIControlled || form.QuerySystem == null || !form.QuerySystem.IsRangedFormation)
+                    {
+                        continue;
+                    }
+
+                    float closestEnemyDist = float.MaxValue;
+                    for (int ot = 0; ot < teams.Count; ot++)
+                    {
+                        Team other = teams[ot];
+                        if (other == null || !other.IsValid || !team.IsEnemyOf(other) || other.FormationsIncludingEmpty == null)
+                        {
+                            continue;
+                        }
+                        var enemyForms = other.FormationsIncludingEmpty;
+                        for (int efIdx = 0; efIdx < enemyForms.Count; efIdx++)
+                        {
+                            Formation ef = enemyForms[efIdx];
+                            if (ef == null || ef.CountOfUnits <= 0)
+                            {
+                                continue;
+                            }
+                            float edge = Math.Max(0f, form.CachedAveragePosition.Distance(ef.CachedAveragePosition) - form.Depth * 0.5f - ef.Depth * 0.5f);
+                            if (edge < closestEnemyDist)
+                            {
+                                closestEnemyDist = edge;
+                            }
+                        }
+                    }
+
+                    bool hasAmmo = FormationHasRangedAmmo(form);
+                    bool volleyWindow = hasAmmo &&
+                        ((scenario == TeamTacticalScenario.ArcherVolleyDuel && closestEnemyDist >= 35.0f && closestEnemyDist <= 140.0f) ||
+                         (scenario == TeamTacticalScenario.DefensiveAttrition && closestEnemyDist >= 45.0f && closestEnemyDist <= 140.0f));
+
+                    if (volleyWindow)
+                    {
+                        if (IsFormationInVolleyRelease(form))
+                        {
+                            ArcherVolleyHoldUntil.Remove(form);
+                        }
+                        else if (!IsFormationHoldFireAim(form))
+                        {
+                            SetFormationHoldFireAim(form);
+                            ArcherVolleyHoldUntil[form] = now + 1.8f;
+                        }
+                        else
+                        {
+                            float holdUntil;
+                            if (!ArcherVolleyHoldUntil.TryGetValue(form, out holdUntil))
+                            {
+                                ArcherVolleyHoldUntil[form] = now + 1.8f;
+                            }
+                            else if (now >= holdUntil)
+                            {
+                                ArcherVolleyHoldUntil.Remove(form);
+                                TriggerSynchronizedVolleyFire(form);
+                            }
+                        }
+                    }
+                    else if (scenario == TeamTacticalScenario.CounterChargeBrace ||
+                             scenario == TeamTacticalScenario.InfantryPushUnderArchers ||
+                             scenario == TeamTacticalScenario.FlankAndPin ||
+                             !hasAmmo ||
+                             closestEnemyDist <= 35.0f ||
+                             closestEnemyDist > 145.0f)
+                    {
+                        if (IsFormationHoldFireAim(form) || ArcherVolleyHoldUntil.ContainsKey(form))
+                        {
+                            SetFormationFireAtWill(form);
+                        }
+                        ArcherVolleyHoldUntil.Remove(form);
+                    }
+                }
+            }
+        }
+
+        private static ItemObject.ItemTypeEnum FindBowOrCrossbowAmmoType(Agent agent)
+        {
+            if (agent == null || agent.Equipment == null)
+            {
+                return ItemObject.ItemTypeEnum.Invalid;
+            }
+            for (EquipmentIndex s = EquipmentIndex.Weapon0; s <= EquipmentIndex.Weapon3; s++)
+            {
+                MissionWeapon w = agent.Equipment[s];
+                if (w.IsEmpty || w.Item == null)
+                {
+                    continue;
+                }
+                if (w.Item.ItemType == ItemObject.ItemTypeEnum.Bow)
+                {
+                    return ItemObject.ItemTypeEnum.Arrows;
+                }
+                if (w.Item.ItemType == ItemObject.ItemTypeEnum.Crossbow)
+                {
+                    return ItemObject.ItemTypeEnum.Bolts;
+                }
+            }
+            return ItemObject.ItemTypeEnum.Invalid;
+        }
+
+        private bool IsEnemyWithinRadius(Agent agent, float radius)
+        {
+            _nearbyBuffer.Clear();
+            Mission.GetNearbyEnemyAgents(agent.Position.AsVec2, radius, agent.Team, _nearbyBuffer);
+            for (int e = 0; e < _nearbyBuffer.Count; e++)
+            {
+                Agent en = _nearbyBuffer[e];
+                if (en != null && en.IsActive() && en.IsHuman)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private void UpdateSafeArcherScavenging(float now)
+        {
+            if (Mission == null || Mission.Teams == null)
+            {
+                return;
+            }
+
+            // Abort any scavenging archers if enemies close within 22m or they already refilled ammo
+            if (ScavengingAgents.Count > 0 && Mission.Agents != null)
+            {
+                HashSet<int> stillScavenging = new HashSet<int>();
+                var allAgents = Mission.Agents;
+                for (int i = 0; i < allAgents.Count; i++)
+                {
+                    Agent a = allAgents[i];
+                    if (a == null || !ScavengingAgents.Contains(a.Index))
+                    {
+                        continue;
+                    }
+                    if (!a.IsActive() || !a.IsHuman || !a.IsAIControlled)
+                    {
+                        continue;
+                    }
+                    if (FindBowOrCrossbowSlotWithAmmo(a) != EquipmentIndex.None || IsEnemyWithinRadius(a, 22.0f))
+                    {
+                        a.StopUsingGameObject(false, Agent.StopUsingGameObjectFlags.None);
+                        continue;
+                    }
+                    if (a.IsUsingGameObject)
+                    {
+                        stillScavenging.Add(a.Index);
+                    }
+                }
+                ScavengingAgents.Clear();
+                foreach (int idx in stillScavenging)
+                {
+                    ScavengingAgents.Add(idx);
+                }
+            }
+
+            List<Agent> candidates = null;
+            var teams = Mission.Teams;
+            for (int t = 0; t < teams.Count; t++)
+            {
+                Team team = teams[t];
+                if (team == null || !team.IsValid || team.FormationsIncludingEmpty == null)
+                {
+                    continue;
+                }
+
+                var forms = team.FormationsIncludingEmpty;
+                for (int f = 0; f < forms.Count; f++)
+                {
+                    Formation form = forms[f];
+                    if (form == null || form.CountOfUnits <= 0 || !form.IsAIControlled || form.QuerySystem == null || !form.QuerySystem.IsRangedFormation)
+                    {
+                        continue;
+                    }
+
+                    var units = form.UnitsWithoutLooseDetachedOnes;
+                    if (units == null)
+                    {
+                        continue;
+                    }
+
+                    for (int u = 0; u < units.Count; u++)
+                    {
+                        Agent a = units[u] as Agent;
+                        if (a == null || !a.IsActive() || !a.IsHuman || !a.IsAIControlled || a.IsMainAgent || a.Equipment == null || a.HumanAIComponent == null)
+                        {
+                            continue;
+                        }
+                        if (ScavengingAgents.Contains(a.Index) || a.IsUsingGameObject)
+                        {
+                            continue;
+                        }
+                        CommonAIComponent ai = a.CommonAIComponent;
+                        if (ai != null && (ai.IsRetreating || ai.IsPanicked))
+                        {
+                            continue;
+                        }
+                        if (FindBowOrCrossbowAmmoType(a) == ItemObject.ItemTypeEnum.Invalid || FindBowOrCrossbowSlotWithAmmo(a) != EquipmentIndex.None)
+                        {
+                            continue;
+                        }
+                        if (IsEnemyWithinRadius(a, 22.0f))
+                        {
+                            continue;
+                        }
+                        if (candidates == null) candidates = new List<Agent>(16);
+                        candidates.Add(a);
+                        if (candidates.Count >= 12)
+                        {
+                            break;
+                        }
+                    }
+                    if (candidates != null && candidates.Count >= 12)
+                    {
+                        break;
+                    }
+                }
+                if (candidates != null && candidates.Count >= 12)
+                {
+                    break;
+                }
+            }
+
+            if (candidates == null || candidates.Count == 0 || Mission.ActiveMissionObjects == null)
+            {
+                return;
+            }
+
+            List<SpawnedItemEntity> ammoPickups = new List<SpawnedItemEntity>(32);
+            var objs = Mission.ActiveMissionObjects;
+            for (int i = 0; i < objs.Count; i++)
+            {
+                SpawnedItemEntity sie = objs[i] as SpawnedItemEntity;
+                if (sie == null || sie.IsDisabled || sie.IsDeactivated || sie.IsRemoved || sie.HasUser || sie.HasAIUser)
+                {
+                    continue;
+                }
+                MissionWeapon wc = sie.WeaponCopy;
+                if (wc.IsEmpty || wc.Item == null || wc.Amount <= 0)
+                {
+                    continue;
+                }
+                ItemObject.ItemTypeEnum it = wc.Item.ItemType;
+                if (it == ItemObject.ItemTypeEnum.Arrows || it == ItemObject.ItemTypeEnum.Bolts)
+                {
+                    ammoPickups.Add(sie);
+                }
+            }
+
+            if (ammoPickups.Count == 0)
+            {
+                return;
+            }
+
+            HashSet<SpawnedItemEntity> claimed = new HashSet<SpawnedItemEntity>();
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                Agent archer = candidates[i];
+                ItemObject.ItemTypeEnum needed = FindBowOrCrossbowAmmoType(archer);
+                Vec2 pos = archer.Position.AsVec2;
+                SpawnedItemEntity best = null;
+                float bestDistSq = 28.0f * 28.0f;
+
+                for (int p = 0; p < ammoPickups.Count; p++)
+                {
+                    SpawnedItemEntity sie = ammoPickups[p];
+                    if (claimed.Contains(sie) || sie.WeaponCopy.Item.ItemType != needed || sie.GameEntityWithWorldPosition == null)
+                    {
+                        continue;
+                    }
+                    float dSq = pos.DistanceSquared(sie.GameEntityWithWorldPosition.AsVec2);
+                    if (dSq < bestDistSq)
+                    {
+                        bestDistSq = dSq;
+                        best = sie;
+                    }
+                }
+
+                if (best != null)
+                {
+                    claimed.Add(best);
+                    ScavengingAgents.Add(archer.Index);
+                    archer.HumanAIComponent.MoveToUsableGameObject(best, null, Agent.AIScriptedFrameFlags.None);
+                }
+            }
         }
 
         private void LogErrorOnce(Exception ex)
