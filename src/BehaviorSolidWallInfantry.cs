@@ -81,7 +81,6 @@ namespace SolidWallCohesion
         private static bool EnableMod { get { return Cfg == null || Cfg.EnableMod; } }
         private static bool AIInfantryAdvanceInsteadOfCharge { get { return Cfg == null || Cfg.AIInfantryAdvanceInsteadOfCharge; } }
         private static bool EnableAIAutoShieldWall { get { return Cfg == null || Cfg.EnableAIAutoShieldWall; } }
-        private static bool AIDepleteProjectilesFirst { get { return Cfg == null || Cfg.AIDepleteProjectilesFirst; } }
         private static bool EnableInfantryAutoSkirmish { get { return Cfg == null || Cfg.EnableInfantryAutoSkirmish; } }
         private static bool EnableCombatSpacing { get { return Cfg == null || Cfg.EnableCombatSpacing; } }
         private static float ShieldWallInfantryTriggerDist { get { return Cfg != null ? Cfg.ShieldWallInfantryTriggerDist : 50.0f; } }
@@ -367,6 +366,14 @@ namespace SolidWallCohesion
                                       IsEnemyRangedWithin(Formation, ShieldWallRangedTriggerDist);
             bool withinInfantryTrigger = edgeGap <= ShieldWallInfantryTriggerDist;
 
+            // SMART SCENARIO: ArcherVolleyDuel -> Screen allied archers BEFORE infantry auto-skirmish
+            // so throwable-carrying infantry don't wander forward alone and leave archers exposed!
+            if (_state != WallState.TacticalWithdraw &&
+                TryApplyArcherScreenOrder(target, myCenter, dirToEnemy, edgeGap, centerDist))
+            {
+                return;
+            }
+
             // =================================================================
             // INFANTRY AUTO-SKIRMISH (HOLD & THROW IN SHIELD WALL — 50% THRESHOLD!):
             // Requires >= 50% of sampled soldiers carrying throwables.
@@ -618,7 +625,6 @@ namespace SolidWallCohesion
             if (!EnableInfantryAutoSkirmish &&
                 (_state == WallState.Approach || _state == WallState.EngageLine) &&
                 !_clashAnchored &&
-                AIDepleteProjectilesFirst &&
                 !_volleyCompleted &&
                 IsSignificantTarget(target) &&
                 edgeGap >= VolleyEnterEdgeMin &&
@@ -683,57 +689,6 @@ namespace SolidWallCohesion
                 }
                 else
                 {
-                    // SMART SCENARIO: ArcherVolleyDuel -> Hold protective Shield Wall screening line
-                    // (~16m ahead of allied archers, NEVER walking backward if already ahead!)
-                    // while archers deliver synchronized volleys. Breaks immediately if enemy closes <= 36m or charges.
-                    if (edgeGap > 36.0f &&
-                        edgeGap <= 135.0f &&
-                        !SolidWallCohesionBehavior.IsFormationCharging(target) &&
-                        SolidWallCohesionBehavior.ShouldInfantryScreenForArchers(Formation))
-                    {
-                        Formation bestArchers = null;
-                        int bestArcherCount = 0;
-                        if (Formation.Team != null && Formation.Team.FormationsIncludingEmpty != null)
-                        {
-                            var teamForms = Formation.Team.FormationsIncludingEmpty;
-                            for (int tf = 0; tf < teamForms.Count; tf++)
-                            {
-                                Formation af = teamForms[tf];
-                                if (af != null && af.CountOfUnits >= 5 && af.QuerySystem != null && af.QuerySystem.IsRangedFormation)
-                                {
-                                    if (af.CountOfUnits > bestArcherCount)
-                                    {
-                                        bestArcherCount = af.CountOfUnits;
-                                        bestArchers = af;
-                                    }
-                                }
-                            }
-                        }
-
-                        _isHoldingShieldWall = true;
-                        Vec2 screenTarget = myCenter;
-                        if (bestArchers != null)
-                        {
-                            Vec2 archerCenter = bestArchers.CachedAveragePosition;
-                            float aheadOfArchers = Vec2.DotProduct(myCenter - archerCenter, dirToEnemy);
-                            if (aheadOfArchers < 14.0f)
-                            {
-                                float stepForward = Math.Min(16.0f, 16.0f - aheadOfArchers);
-                                screenTarget = myCenter + dirToEnemy * stepForward;
-                                _holdPos = WorldPosition.Invalid;
-                                WorldPosition screenWp = MakeSafeWorldPosition(Mission.Current.Scene, screenTarget, Formation);
-                                CurrentOrder = MovementOrder.MovementOrderMove(screenWp);
-                                CurrentFacingOrder = FacingOrder.FacingOrderLookAtDirection(approachFacing);
-                                return;
-                            }
-                        }
-
-                        WorldPosition holdScreenWp = GetOrCreateHoldPosition(screenTarget);
-                        CurrentOrder = MovementOrder.MovementOrderMove(holdScreenWp);
-                        CurrentFacingOrder = FacingOrder.FacingOrderLookAtDirection(approachFacing);
-                        return;
-                    }
-
                     float deviation = Formation.CachedFormationIntegrityData.DeviationOfPositionsExcludeFarAgents;
                     float legDist = deviation > 4.5f ? 10.0f : 26.0f;
                     Vec2 engageCenter = ComputeEngagementCenter(enemyCenter, approachFacing, enemyHalfExtent, myHalfDepth, combatGap);
@@ -913,6 +868,60 @@ namespace SolidWallCohesion
                 _engageHoldStartTime = -999f;
                 CommitMoveWithDeadband(finalEngage2D, wallFacing);
             }
+        }
+
+        private bool TryApplyArcherScreenOrder(Formation target, Vec2 myCenter, Vec2 dirToEnemy, float edgeGap, float centerDist)
+        {
+            if (edgeGap <= 36.0f ||
+                edgeGap > 135.0f ||
+                SolidWallCohesionBehavior.IsFormationCharging(target) ||
+                !SolidWallCohesionBehavior.ShouldInfantryScreenForArchers(Formation))
+            {
+                return false;
+            }
+
+            Formation bestArchers = null;
+            int bestArcherCount = 0;
+            if (Formation.Team != null && Formation.Team.FormationsIncludingEmpty != null)
+            {
+                var teamForms = Formation.Team.FormationsIncludingEmpty;
+                for (int tf = 0; tf < teamForms.Count; tf++)
+                {
+                    Formation af = teamForms[tf];
+                    if (af != null && af.CountOfUnits >= 5 && af.QuerySystem != null && af.QuerySystem.IsRangedFormation)
+                    {
+                        if (af.CountOfUnits > bestArcherCount)
+                        {
+                            bestArcherCount = af.CountOfUnits;
+                            bestArchers = af;
+                        }
+                    }
+                }
+            }
+
+            Vec2 approachFacing = ComputeAcyclicWallFacing(Formation, target, dirToEnemy, centerDist);
+            _isHoldingShieldWall = true;
+            Vec2 screenTarget = myCenter;
+            if (bestArchers != null)
+            {
+                Vec2 archerCenter = bestArchers.CachedAveragePosition;
+                float aheadOfArchers = Vec2.DotProduct(myCenter - archerCenter, dirToEnemy);
+                if (aheadOfArchers < 14.0f)
+                {
+                    float stepForward = Math.Min(16.0f, 16.0f - aheadOfArchers);
+                    screenTarget = myCenter + dirToEnemy * stepForward;
+                    _holdPos = WorldPosition.Invalid;
+                    WorldPosition screenWp = MakeSafeWorldPosition(Mission.Current.Scene, screenTarget, Formation);
+                    CurrentOrder = MovementOrder.MovementOrderMove(screenWp);
+                    CurrentFacingOrder = FacingOrder.FacingOrderLookAtDirection(approachFacing);
+                    return true;
+                }
+            }
+
+            WorldPosition holdScreenWp = GetOrCreateHoldPosition(screenTarget);
+            CurrentOrder = MovementOrder.MovementOrderMove(holdScreenWp);
+            CurrentFacingOrder = FacingOrder.FacingOrderLookAtDirection(approachFacing);
+            return true;
         }
 
         /// <summary>

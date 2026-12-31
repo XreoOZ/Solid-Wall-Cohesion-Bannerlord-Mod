@@ -42,7 +42,6 @@ namespace SolidWallCohesion
         private static bool EnableInfantryAutoSkirmish { get { return Cfg == null || Cfg.EnableInfantryAutoSkirmish; } }
         private static float SkirmishArcherInfantryDist { get { return Cfg != null ? Cfg.GetArcherInfantrySkirmishDist() : 35.0f; } }
         private static float SkirmishArcherCavalryDist { get { return Cfg != null ? Cfg.GetArcherCavalrySkirmishDist() : 60.0f; } }
-        private static bool KeepBowOnHoldFire { get { return Cfg == null || Cfg.KeepBowOnHoldFire; } }
 
         internal const byte WallStatusNeutral = 0;
         internal const byte WallStatusDisciplinedLine = 1;
@@ -125,7 +124,7 @@ namespace SolidWallCohesion
             new ConcurrentDictionary<Team, TeamTacticalScenario>();
         private static readonly Dictionary<Formation, float> ArcherVolleyHoldUntil =
             new Dictionary<Formation, float>();
-        private static readonly HashSet<int> ScavengingAgents = new HashSet<int>();
+        private static readonly Dictionary<int, float> ScavengingAgents = new Dictionary<int, float>();
         private static readonly HashSet<int> HoldFireSuppressedAgents = new HashSet<int>();
         private static readonly object KillLossLock = new object();
 
@@ -471,6 +470,16 @@ namespace SolidWallCohesion
             }
             TeamTacticalScenario sc;
             return TeamScenarios.TryGetValue(form.Team, out sc) && sc == TeamTacticalScenario.ArcherVolleyDuel;
+        }
+
+        internal static bool ShouldInfantryPushUnderArchers(Formation form)
+        {
+            if (form == null || !form.IsAIControlled || form.Team == null)
+            {
+                return false;
+            }
+            TeamTacticalScenario sc;
+            return TeamScenarios.TryGetValue(form.Team, out sc) && sc == TeamTacticalScenario.InfantryPushUnderArchers;
         }
 
         internal static void GetFormationRecentKillLoss(Formation form, float now, float windowSeconds, out int kills, out int losses)
@@ -1064,6 +1073,34 @@ namespace SolidWallCohesion
                     if (SkirmishingFormations.Count > 0 || (isField && (EnableAIArcherAutoSkirmish || EnableInfantryAutoSkirmish)))
                     {
                         UpdateSkirmishingFormations(isField);
+                    }
+
+                    // Crisp 0.25s check for ArcherVolleyHoldUntil so synchronized volleys fire on time
+                    // (instead of drifting up to +1.5s waiting for _scenarioTimer!)
+                    if (isField && ArcherVolleyHoldUntil.Count > 0)
+                    {
+                        float nowVolley = Mission.CurrentTime;
+                        List<Formation> readyToFire = null;
+                        foreach (KeyValuePair<Formation, float> vk in ArcherVolleyHoldUntil)
+                        {
+                            if (vk.Key == null || vk.Key.CountOfUnits <= 0 || nowVolley >= vk.Value)
+                            {
+                                if (readyToFire == null) readyToFire = new List<Formation>();
+                                readyToFire.Add(vk.Key);
+                            }
+                        }
+                        if (readyToFire != null)
+                        {
+                            for (int ri = 0; ri < readyToFire.Count; ri++)
+                            {
+                                Formation rf = readyToFire[ri];
+                                ArcherVolleyHoldUntil.Remove(rf);
+                                if (rf != null && rf.CountOfUnits > 0 && rf.IsAIControlled && IsFormationHoldFireAim(rf))
+                                {
+                                    TriggerSynchronizedVolleyFire(rf);
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -4026,15 +4063,22 @@ namespace SolidWallCohesion
                 return;
             }
 
-            // Abort any scavenging archers if enemies close within 22m or they already refilled ammo
+            // Abort any scavenging archers if enemies close within 22m or they already refilled ammo.
+            // Track by start timestamp (12s timeout) so archers remain tracked even while WALKING
+            // toward a pickup before IsUsingGameObject becomes true!
             if (ScavengingAgents.Count > 0 && Mission.Agents != null)
             {
-                HashSet<int> stillScavenging = new HashSet<int>();
+                Dictionary<int, float> stillScavenging = new Dictionary<int, float>();
                 var allAgents = Mission.Agents;
                 for (int i = 0; i < allAgents.Count; i++)
                 {
                     Agent a = allAgents[i];
-                    if (a == null || !ScavengingAgents.Contains(a.Index))
+                    if (a == null)
+                    {
+                        continue;
+                    }
+                    float startTime;
+                    if (!ScavengingAgents.TryGetValue(a.Index, out startTime))
                     {
                         continue;
                     }
@@ -4047,15 +4091,15 @@ namespace SolidWallCohesion
                         a.StopUsingGameObject(false, Agent.StopUsingGameObjectFlags.None);
                         continue;
                     }
-                    if (a.IsUsingGameObject)
+                    if ((now - startTime) < 12.0f)
                     {
-                        stillScavenging.Add(a.Index);
+                        stillScavenging[a.Index] = startTime;
                     }
                 }
                 ScavengingAgents.Clear();
-                foreach (int idx in stillScavenging)
+                foreach (KeyValuePair<int, float> kv in stillScavenging)
                 {
-                    ScavengingAgents.Add(idx);
+                    ScavengingAgents[kv.Key] = kv.Value;
                 }
             }
 
@@ -4091,7 +4135,7 @@ namespace SolidWallCohesion
                         {
                             continue;
                         }
-                        if (ScavengingAgents.Contains(a.Index) || a.IsUsingGameObject)
+                        if (ScavengingAgents.ContainsKey(a.Index) || a.IsUsingGameObject)
                         {
                             continue;
                         }
@@ -4184,7 +4228,7 @@ namespace SolidWallCohesion
                 if (best != null)
                 {
                     claimed.Add(best);
-                    ScavengingAgents.Add(archer.Index);
+                    ScavengingAgents[archer.Index] = now;
                     archer.HumanAIComponent.MoveToUsableGameObject(best, null, Agent.AIScriptedFrameFlags.None);
                 }
             }

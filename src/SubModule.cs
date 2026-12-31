@@ -418,7 +418,8 @@ namespace SolidWallCohesion
                     }
                 }
 
-                bool tacticWantsDefense = !enemyCloseToEngage && maxDefendWeight > 0.5f && maxDefendWeight >= maxOffenseWeight;
+                bool forcePushUnderArchers = SolidWallCohesionBehavior.ShouldInfantryPushUnderArchers(form);
+                bool tacticWantsDefense = !enemyCloseToEngage && !forcePushUnderArchers && maxDefendWeight > 0.5f && maxDefendWeight >= maxOffenseWeight;
                 if (tacticWantsDefense || isFullRetreat)
                 {
                     solidWall.WeightFactor = 0f;

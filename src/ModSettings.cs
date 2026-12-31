@@ -39,7 +39,6 @@ namespace SolidWallCohesion
         private bool _showMoraleBar = false;
         private bool _shieldWallStayStill = true;
         private bool _aiInfantryAdvanceInsteadOfCharge = true;
-        private bool _aiDepleteProjectilesFirst = true;
         private bool _preferLongestMeleeWeapon = true;
         private bool _aggressiveShieldWallCombat = true;
         private bool _enableBattleWarcries = true;
@@ -65,7 +64,6 @@ namespace SolidWallCohesion
             "Medium (65m Inf / 100m Cav)",
             "Far (100m Inf / 150m Cav)"
         }, 0);
-        private bool _keepBowOnHoldFire = true;
 
         private float _closeCohesionRadius = 3.0f;
         private float _supportRadius = 10.0f;
@@ -163,15 +161,7 @@ namespace SolidWallCohesion
             set { if (_aiInfantryAdvanceInsteadOfCharge != value) { _aiInfantryAdvanceInsteadOfCharge = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyBool("AI: Deplete Projectiles Before Advancing", HintText = "AI infantry holds in Line to throw javelins in effective range until depleted or inactive, then raises Shield Wall and advances.", Order = 10, RequireRestart = false)]
-        [SettingPropertyGroup("1. General", GroupOrder = 0)]
-        public bool AIDepleteProjectilesFirst
-        {
-            get { return _aiDepleteProjectilesFirst; }
-            set { if (_aiDepleteProjectilesFirst != value) { _aiDepleteProjectilesFirst = value; OnPropertyChanged(); } }
-        }
-
-        [SettingPropertyBool("AI Infantry Smart Spear/Sword Switch", HintText = "Switches dynamically between long spears, medium spears, and short sidearms by enemy distance without interrupting animations.", Order = 11, RequireRestart = false)]
+        [SettingPropertyBool("AI Infantry Smart Spear/Sword Switch", HintText = "Switches dynamically between long spears, medium spears, and short sidearms by enemy distance without interrupting animations.", Order = 10, RequireRestart = false)]
         [SettingPropertyGroup("1. General", GroupOrder = 0)]
         public bool PreferLongestMeleeWeapon
         {
@@ -179,7 +169,7 @@ namespace SolidWallCohesion
             set { if (_preferLongestMeleeWeapon != value) { _preferLongestMeleeWeapon = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyBool("Aggressive ShieldWall & Rank 2-3 Spears", HintText = "Raises Shield Wall melee attack intensity (fixes passive turtling) and lets Rank 2/3 long spears thrust over shoulders while holding rank.", Order = 12, RequireRestart = false)]
+        [SettingPropertyBool("Aggressive ShieldWall & Rank 2-3 Spears", HintText = "Raises Shield Wall melee attack intensity (fixes passive turtling) and lets Rank 2/3 long spears thrust over shoulders while holding rank.", Order = 11, RequireRestart = false)]
         [SettingPropertyGroup("1. General", GroupOrder = 0)]
         public bool AggressiveShieldWallCombat
         {
@@ -187,7 +177,7 @@ namespace SolidWallCohesion
             set { if (_aggressiveShieldWallCombat != value) { _aggressiveShieldWallCombat = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyBool("Battle Warcries & Combat Shouts", HintText = "Plays built-in Bannerlord warcries and combat shouts when infantry walls advance into clash and fight face-to-face.", Order = 13, RequireRestart = false)]
+        [SettingPropertyBool("Battle Warcries & Combat Shouts", HintText = "Plays built-in Bannerlord warcries and combat shouts when infantry walls advance into clash and fight face-to-face.", Order = 12, RequireRestart = false)]
         [SettingPropertyGroup("1. General", GroupOrder = 0)]
         public bool EnableBattleWarcries
         {
@@ -196,7 +186,7 @@ namespace SolidWallCohesion
         }
 
         [JsonIgnore]
-        [SettingPropertyButton("Reset All Settings to Default", Content = "Reset Defaults", Order = 14, RequireRestart = false, HintText = "Resets every slider and toggle back to the latest recommended default values.")]
+        [SettingPropertyButton("Reset All Settings to Default", Content = "Reset Defaults", Order = 13, RequireRestart = false, HintText = "Resets every slider and toggle back to the latest recommended default values.")]
         [SettingPropertyGroup("1. General", GroupOrder = 0)]
         public Action ResetToDefaults
         {
@@ -216,7 +206,6 @@ namespace SolidWallCohesion
             ShowMoraleBar = false;
             ShieldWallStayStill = true;
             AIInfantryAdvanceInsteadOfCharge = true;
-            AIDepleteProjectilesFirst = true;
             PreferLongestMeleeWeapon = true;
             AggressiveShieldWallCombat = true;
             EnableBattleWarcries = true;
@@ -255,7 +244,6 @@ namespace SolidWallCohesion
                 _archerSkirmishDistanceMode.SelectedIndex = 0;
                 OnPropertyChanged("ArcherSkirmishDistanceMode");
             }
-            KeepBowOnHoldFire = true;
         }
 
         [SettingPropertyFloatingInteger("Close Cohesion Radius (m)", 1.5f, 6.0f, "0.0 'm'", HintText = "Shoulder-to-shoulder distance to nearest ally.", Order = 0, RequireRestart = false)]
@@ -496,14 +484,6 @@ namespace SolidWallCohesion
             if (idx == 2) return 22.0f;
             if (idx == 1) return 18.0f;
             return 14.0f;
-        }
-
-        [SettingPropertyBool("Hold Fire: Keep Bows Drawn (No Melee Swap)", HintText = "When Fire at Will is OFF, archers and crossbowmen keep holding their bow/crossbow ready (unless an enemy closes within 6.5m) instead of swapping to melee weapons.", Order = 4, RequireRestart = false)]
-        [SettingPropertyGroup("6. Skirmish & Archer Realism", GroupOrder = 5)]
-        public bool KeepBowOnHoldFire
-        {
-            get { return _keepBowOnHoldFire; }
-            set { if (_keepBowOnHoldFire != value) { _keepBowOnHoldFire = value; OnPropertyChanged(); } }
         }
     }
 }
