@@ -1126,7 +1126,26 @@ namespace SolidWallCohesion
                             VolleyFireReleaseUntil.TryRemove(vf, out ignoredTime);
                             if (vf != null && vf.CountOfUnits > 0)
                             {
-                                SetFormationHoldFireAim(vf);
+                                if (vf.IsAIControlled)
+                                {
+                                    TeamTacticalScenario sc;
+                                    if (vf.Team != null &&
+                                        TeamScenarios.TryGetValue(vf.Team, out sc) &&
+                                        (sc == TeamTacticalScenario.ArcherVolleyDuel || sc == TeamTacticalScenario.DefensiveAttrition))
+                                    {
+                                        SetFormationHoldFireAim(vf);
+                                        ArcherVolleyHoldUntil[vf] = nowTime + 1.8f;
+                                    }
+                                    else
+                                    {
+                                        SetFormationFireAtWill(vf);
+                                        ArcherVolleyHoldUntil.Remove(vf);
+                                    }
+                                }
+                                else
+                                {
+                                    SetFormationHoldFireAim(vf);
+                                }
                             }
                         }
                     }

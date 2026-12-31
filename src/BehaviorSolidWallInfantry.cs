@@ -1259,7 +1259,7 @@ namespace SolidWallCohesion
             int p65 = (int)(corridorProjs.Count * 0.65f);
             if (p65 < 0) p65 = 0;
             if (p65 >= corridorProjs.Count) p65 = corridorProjs.Count - 1;
-            projection = Clamp(corridorProjs[p65], 0.4f, 6.5f);
+            projection = Clamp(corridorProjs[p65], -15.0f, 15.0f);
             return true;
         }
 
