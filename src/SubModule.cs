@@ -466,6 +466,133 @@ namespace SolidWallCohesion
         }
     }
 
+    internal static class PreventEqualDefenderRetreatTacticPatch
+    {
+        internal static bool IsDefensiveRetreatTactic(TacticComponent tactic)
+        {
+            return tactic is TacticDefensiveEngagement ||
+                   tactic is TacticDefensiveLine ||
+                   tactic is TacticDefensiveRing ||
+                   tactic is TacticHoldChokePoint ||
+                   tactic is TacticCoordinatedRetreat;
+        }
+
+        internal static bool IsTeamEqualOrAdvantaged(Team team)
+        {
+            if (Mission.Current == null || !Mission.Current.IsFieldBattle || team == null || !team.IsValid || Mission.Current.Teams == null)
+            {
+                return false;
+            }
+
+            float allyPower = 0f;
+            float enemyPower = 0f;
+            var teams = Mission.Current.Teams;
+            for (int t = 0; t < teams.Count; t++)
+            {
+                Team other = teams[t];
+                if (other == null || !other.IsValid || other.FormationsIncludingEmpty == null)
+                {
+                    continue;
+                }
+                bool isAlly = other == team || !team.IsEnemyOf(other);
+                var forms = other.FormationsIncludingEmpty;
+                for (int f = 0; f < forms.Count; f++)
+                {
+                    Formation form = forms[f];
+                    if (form == null || form.CountOfUnits <= 0 || form.QuerySystem == null)
+                    {
+                        continue;
+                    }
+                    if (isAlly)
+                    {
+                        allyPower += form.QuerySystem.FormationPower;
+                    }
+                    else
+                    {
+                        enemyPower += form.QuerySystem.FormationPower;
+                    }
+                }
+            }
+
+            return enemyPower > 0.01f && allyPower >= enemyPower * 0.80f;
+        }
+
+        internal static void SuppressRetreatTacticIfNotOutnumbered(TacticComponent tactic, ref float weight)
+        {
+            try
+            {
+                ModSettings cfg = ModSettings.Instance;
+                if (cfg != null && !cfg.EnableMod)
+                {
+                    return;
+                }
+                if (tactic != null && IsTeamEqualOrAdvantaged(tactic.Team))
+                {
+                    weight = 0f;
+                }
+            }
+            catch (Exception ex)
+            {
+                SubModule.Log("PreventEqualDefenderRetreatTacticPatch error: " + ex);
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(TacticDefensiveEngagement), "GetTacticWeight")]
+    internal static class TacticDefensiveEngagementWeightPatch
+    {
+        [HarmonyPostfix]
+        [HarmonyPriority(Priority.Last)]
+        private static void Postfix(TacticDefensiveEngagement __instance, ref float __result)
+        {
+            PreventEqualDefenderRetreatTacticPatch.SuppressRetreatTacticIfNotOutnumbered(__instance, ref __result);
+        }
+    }
+
+    [HarmonyPatch(typeof(TacticDefensiveLine), "GetTacticWeight")]
+    internal static class TacticDefensiveLineWeightPatch
+    {
+        [HarmonyPostfix]
+        [HarmonyPriority(Priority.Last)]
+        private static void Postfix(TacticDefensiveLine __instance, ref float __result)
+        {
+            PreventEqualDefenderRetreatTacticPatch.SuppressRetreatTacticIfNotOutnumbered(__instance, ref __result);
+        }
+    }
+
+    [HarmonyPatch(typeof(TacticDefensiveRing), "GetTacticWeight")]
+    internal static class TacticDefensiveRingWeightPatch
+    {
+        [HarmonyPostfix]
+        [HarmonyPriority(Priority.Last)]
+        private static void Postfix(TacticDefensiveRing __instance, ref float __result)
+        {
+            PreventEqualDefenderRetreatTacticPatch.SuppressRetreatTacticIfNotOutnumbered(__instance, ref __result);
+        }
+    }
+
+    [HarmonyPatch(typeof(TacticHoldChokePoint), "GetTacticWeight")]
+    internal static class TacticHoldChokePointWeightPatch
+    {
+        [HarmonyPostfix]
+        [HarmonyPriority(Priority.Last)]
+        private static void Postfix(TacticHoldChokePoint __instance, ref float __result)
+        {
+            PreventEqualDefenderRetreatTacticPatch.SuppressRetreatTacticIfNotOutnumbered(__instance, ref __result);
+        }
+    }
+
+    [HarmonyPatch(typeof(TacticCoordinatedRetreat), "GetTacticWeight")]
+    internal static class TacticCoordinatedRetreatWeightPatch
+    {
+        [HarmonyPostfix]
+        [HarmonyPriority(Priority.Last)]
+        private static void Postfix(TacticCoordinatedRetreat __instance, ref float __result)
+        {
+            PreventEqualDefenderRetreatTacticPatch.SuppressRetreatTacticIfNotOutnumbered(__instance, ref __result);
+        }
+    }
+
     [HarmonyPatch(typeof(Formation), "SetControlledByAI")]
     internal static class DelegateCommandSyncPatch
     {
@@ -498,11 +625,16 @@ namespace SolidWallCohesion
                     _isSyncingTeamAI = true;
                     try
                     {
-                        if (TeamAICurrentTacticProp != null &&
-                            TeamAICurrentTacticProp.GetValue(__instance.Team.TeamAI, null) == null &&
-                            TeamAIMakeDecisionMethod != null)
+                        if (TeamAICurrentTacticProp != null && TeamAIMakeDecisionMethod != null)
                         {
-                            TeamAIMakeDecisionMethod.Invoke(__instance.Team.TeamAI, null);
+                            TacticComponent curTactic = TeamAICurrentTacticProp.GetValue(__instance.Team.TeamAI, null) as TacticComponent;
+                            bool shouldReeval = curTactic == null ||
+                                (PreventEqualDefenderRetreatTacticPatch.IsDefensiveRetreatTactic(curTactic) &&
+                                 PreventEqualDefenderRetreatTacticPatch.IsTeamEqualOrAdvantaged(__instance.Team));
+                            if (shouldReeval)
+                            {
+                                TeamAIMakeDecisionMethod.Invoke(__instance.Team.TeamAI, null);
+                            }
                         }
                         __instance.Team.TeamAI.TickOccasionally();
                     }

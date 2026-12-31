@@ -118,10 +118,20 @@ namespace SolidWallCohesion
             DefensiveAttrition
         }
 
+        internal enum ArcherScreenPhase
+        {
+            None,
+            PassThroughForward,
+            VolleyInFront,
+            PassThroughRetreat
+        }
+
         private static readonly ConcurrentDictionary<Formation, byte> UseMeleeFormations =
             new ConcurrentDictionary<Formation, byte>();
         private static readonly ConcurrentDictionary<Team, TeamTacticalScenario> TeamScenarios =
             new ConcurrentDictionary<Team, TeamTacticalScenario>();
+        private static readonly ConcurrentDictionary<Team, ArcherScreenPhase> TeamArcherPhases =
+            new ConcurrentDictionary<Team, ArcherScreenPhase>();
         private static readonly Dictionary<Formation, float> ArcherVolleyHoldUntil =
             new Dictionary<Formation, float>();
         private static readonly Dictionary<int, float> ScavengingAgents = new Dictionary<int, float>();
@@ -365,7 +375,6 @@ namespace SolidWallCohesion
             if (agent != null && agent.IsActive() && HoldFireSuppressedAgents.Remove(agent.Index))
             {
                 agent.SetAutomaticTargetSelection(true);
-                agent.SetScriptedFlags(agent.GetScriptedFlags() & ~Agent.AIScriptedFrameFlags.NoAttack);
             }
         }
 
@@ -421,6 +430,12 @@ namespace SolidWallCohesion
         {
             if (form == null)
             {
+                return;
+            }
+            if (!form.IsAIControlled)
+            {
+                // Manual player Hold Fire -> FIRE! releases suppression together and stays in Fire at Will
+                SetFormationFireAtWill(form);
                 return;
             }
             byte ignoredB;
@@ -480,6 +495,92 @@ namespace SolidWallCohesion
             }
             TeamTacticalScenario sc;
             return TeamScenarios.TryGetValue(form.Team, out sc) && sc == TeamTacticalScenario.InfantryPushUnderArchers;
+        }
+
+        internal static ArcherScreenPhase GetTeamArcherPhase(Team team)
+        {
+            if (team == null)
+            {
+                return ArcherScreenPhase.None;
+            }
+            ArcherScreenPhase phase;
+            return TeamArcherPhases.TryGetValue(team, out phase) ? phase : ArcherScreenPhase.None;
+        }
+
+        internal static bool IsArcherInScreenPassThrough(Formation archerForm)
+        {
+            if (archerForm == null || !archerForm.IsAIControlled || archerForm.Team == null)
+            {
+                return false;
+            }
+            ArcherScreenPhase phase = GetTeamArcherPhase(archerForm.Team);
+            return phase == ArcherScreenPhase.PassThroughForward || phase == ArcherScreenPhase.PassThroughRetreat;
+        }
+
+        internal static bool ShouldOpenPassageForArchers(Formation infForm)
+        {
+            if (infForm == null || !infForm.IsAIControlled || infForm.Team == null ||
+                infForm.QuerySystem == null || !infForm.QuerySystem.IsInfantryFormation ||
+                Mission.Current == null)
+            {
+                return false;
+            }
+
+            ArcherScreenPhase phase = GetTeamArcherPhase(infForm.Team);
+            if (phase != ArcherScreenPhase.PassThroughForward && phase != ArcherScreenPhase.PassThroughRetreat)
+            {
+                return false;
+            }
+
+            if (infForm.QuerySystem.IsUnderCavalryChargeFromFront ||
+                (Mission.Current.CurrentTime - GetLastFormationMeleeContactTime(infForm)) <= 5.0f)
+            {
+                return false;
+            }
+
+            Formation primaryEnemy = BehaviorSolidWallInfantry.FindPrimaryEnemyFormation(infForm);
+            if (primaryEnemy == null || primaryEnemy.CountOfUnits <= 0)
+            {
+                return false;
+            }
+
+            Vec2 infCenter = infForm.CachedAveragePosition;
+            Vec2 toEnemy = primaryEnemy.CachedAveragePosition - infCenter;
+            float dist = toEnemy.Length;
+            if (dist < 0.05f)
+            {
+                return false;
+            }
+
+            float closestEnemyEdge = Math.Max(0f, dist - infForm.Depth * 0.5f - primaryEnemy.Depth * 0.5f);
+            // Emergency guard: NEVER open Loose passage if an enemy is within 18m of infantry!
+            if (closestEnemyEdge <= 18.0f)
+            {
+                return false;
+            }
+
+            Vec2 dirInfToEnemy = toEnemy / dist;
+            var forms = infForm.Team.FormationsIncludingEmpty;
+            if (forms == null)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < forms.Count; i++)
+            {
+                Formation af = forms[i];
+                if (af == null || !af.IsAIControlled || af.CountOfUnits < 5 || af.QuerySystem == null || !af.QuerySystem.IsRangedFormation)
+                {
+                    continue;
+                }
+                float archerAhead = Vec2.DotProduct(af.CachedAveragePosition - infCenter, dirInfToEnemy);
+                if (archerAhead > -6.0f && archerAhead < 10.0f)
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         internal static void GetFormationRecentKillLoss(Formation form, float now, float windowSeconds, out int kills, out int losses)
@@ -935,6 +1036,7 @@ namespace SolidWallCohesion
             UseMeleeFormations.Clear();
             HoldFireSuppressedAgents.Clear();
             TeamScenarios.Clear();
+            TeamArcherPhases.Clear();
             ArcherVolleyHoldUntil.Clear();
             ScavengingAgents.Clear();
             lock (KillLossLock)
@@ -3240,6 +3342,12 @@ namespace SolidWallCohesion
 
                 bool isArcherClass = form.QuerySystem != null &&
                                      (form.QuerySystem.IsRangedFormation || form.QuerySystem.IsRangedCavalryFormation);
+                if (isArcherClass && IsArcherInScreenPassThrough(form))
+                {
+                    // Let UpdateTeamTacticalScenarios drive forward/retreat passage cleanly through infantry gaps!
+                    _skirmishVolleyPauseUntil.Remove(form);
+                    continue;
+                }
                 float myInfSafe = archerInfDist;
                 float myCavSafe = archerCavDist;
 
@@ -3606,7 +3714,6 @@ namespace SolidWallCohesion
                             // (FiringOrder stays FireAtWill so the bow stays naturally equipped!)
                             agent.SetAutomaticTargetSelection(false);
                             agent.InvalidateTargetAgent();
-                            agent.SetScriptedFlags(agent.GetScriptedFlags() | Agent.AIScriptedFrameFlags.NoAttack);
                             HoldFireSuppressedAgents.Add(agent.Index);
 
                             if (agent.GetPrimaryWieldedItemIndex() != bowSlot &&
@@ -3955,6 +4062,125 @@ namespace SolidWallCohesion
 
                 TeamScenarios[team] = scenario;
 
+                // Find largest AI infantry & AI archer formations for front-line Volley screen & pass-through
+                Formation mainInf = null;
+                int mainInfCount = 0;
+                Formation mainArchers = null;
+                int mainArcherCount = 0;
+                for (int f = 0; f < allyForms.Count; f++)
+                {
+                    Formation af = allyForms[f];
+                    if (af == null || !af.IsAIControlled || af.CountOfUnits < 5 || af.QuerySystem == null)
+                    {
+                        continue;
+                    }
+                    if (af.QuerySystem.IsInfantryFormation && af.CountOfUnits > mainInfCount)
+                    {
+                        mainInfCount = af.CountOfUnits;
+                        mainInf = af;
+                    }
+                    else if (af.QuerySystem.IsRangedFormation && af.CountOfUnits > mainArcherCount)
+                    {
+                        mainArcherCount = af.CountOfUnits;
+                        mainArchers = af;
+                    }
+                }
+
+                ArcherScreenPhase screenPhase = ArcherScreenPhase.None;
+                if (mainInf != null && mainArchers != null && Mission.Scene != null)
+                {
+                    Formation primaryEnemy = BehaviorSolidWallInfantry.FindPrimaryEnemyFormation(mainInf);
+                    if (primaryEnemy != null && primaryEnemy.CountOfUnits > 0)
+                    {
+                        Vec2 infCenter = mainInf.CachedAveragePosition;
+                        Vec2 toEnemy = primaryEnemy.CachedAveragePosition - infCenter;
+                        float infToEnemyLen = toEnemy.Length;
+                        if (infToEnemyLen > 0.05f)
+                        {
+                            Vec2 dirInfToEnemy = toEnemy / infToEnemyLen;
+                            float archerAheadOfInf = Vec2.DotProduct(mainArchers.CachedAveragePosition - infCenter, dirInfToEnemy);
+
+                            float archerClosestInfDist = float.MaxValue;
+                            float archerClosestCavDist = float.MaxValue;
+                            for (int ot = 0; ot < teams.Count; ot++)
+                            {
+                                Team other = teams[ot];
+                                if (other == null || !other.IsValid || !team.IsEnemyOf(other) || other.FormationsIncludingEmpty == null)
+                                {
+                                    continue;
+                                }
+                                var enemyForms = other.FormationsIncludingEmpty;
+                                for (int efIdx = 0; efIdx < enemyForms.Count; efIdx++)
+                                {
+                                    Formation ef = enemyForms[efIdx];
+                                    if (ef == null || ef.CountOfUnits <= 0 || ef.QuerySystem == null)
+                                    {
+                                        continue;
+                                    }
+                                    float edgeD = Math.Max(0f, mainArchers.CachedAveragePosition.Distance(ef.CachedAveragePosition) - mainArchers.Depth * 0.5f - ef.Depth * 0.5f);
+                                    if (ef.QuerySystem.IsCavalryFormation || ef.QuerySystem.IsRangedCavalryFormation)
+                                    {
+                                        if (edgeD < archerClosestCavDist) archerClosestCavDist = edgeD;
+                                    }
+                                    else if (ef.QuerySystem.IsInfantryFormation)
+                                    {
+                                        if (edgeD < archerClosestInfDist) archerClosestInfDist = edgeD;
+                                    }
+                                }
+                            }
+
+                            bool archerHasAmmo = FormationHasRangedAmmo(mainArchers);
+                            bool archerThreatened = enemyChargingWithin55m || archerClosestInfDist <= 45.0f || archerClosestCavDist <= 75.0f;
+
+                            if (scenario == TeamTacticalScenario.ArcherVolleyDuel && archerHasAmmo && !archerThreatened && minInfEdgeGap > 55.0f)
+                            {
+                                if (archerAheadOfInf < 10.0f)
+                                {
+                                    screenPhase = ArcherScreenPhase.PassThroughForward;
+                                    float maxAhead = Math.Max(0f, minInfEdgeGap - 45.0f);
+                                    float desiredAhead = Math.Min(16.0f, maxAhead);
+                                    Vec2 forwardPos = infCenter + dirInfToEnemy * desiredAhead;
+                                    WorldPosition fwdWp = BehaviorSolidWallInfantry.MakeSafeWorldPosition(Mission.Scene, forwardPos, mainArchers);
+                                    if (fwdWp.IsValid && fwdWp.GetNavMesh() != UIntPtr.Zero)
+                                    {
+                                        if (mainArchers.ArrangementOrder.OrderEnum != ArrangementOrder.ArrangementOrderEnum.Loose)
+                                        {
+                                            mainArchers.SetArrangementOrder(ArrangementOrder.ArrangementOrderLoose);
+                                        }
+                                        mainArchers.SetMovementOrder(MovementOrder.MovementOrderMove(fwdWp));
+                                        mainArchers.SetFacingOrder(FacingOrder.FacingOrderLookAtEnemy);
+                                    }
+                                }
+                                else
+                                {
+                                    screenPhase = ArcherScreenPhase.VolleyInFront;
+                                }
+                            }
+                            else if (archerAheadOfInf > -6.0f && (archerThreatened || !archerHasAmmo || scenario != TeamTacticalScenario.ArcherVolleyDuel))
+                            {
+                                screenPhase = ArcherScreenPhase.PassThroughRetreat;
+                                if (IsFormationHoldFireAim(mainArchers) || ArcherVolleyHoldUntil.ContainsKey(mainArchers))
+                                {
+                                    SetFormationFireAtWill(mainArchers);
+                                }
+                                ArcherVolleyHoldUntil.Remove(mainArchers);
+
+                                Vec2 retreatPos = infCenter - dirInfToEnemy * 16.0f;
+                                WorldPosition retWp = BehaviorSolidWallInfantry.MakeSafeWorldPosition(Mission.Scene, retreatPos, mainArchers);
+                                if (retWp.IsValid && retWp.GetNavMesh() != UIntPtr.Zero)
+                                {
+                                    mainArchers.SetMovementOrder(MovementOrder.MovementOrderMove(retWp));
+                                    mainArchers.SetFacingOrder(FacingOrder.FacingOrderLookAtEnemy);
+                                }
+                            }
+                        }
+                    }
+                }
+                TeamArcherPhases[team] = screenPhase;
+
+                bool allowVolleyHold = screenPhase != ArcherScreenPhase.PassThroughForward &&
+                                       screenPhase != ArcherScreenPhase.PassThroughRetreat;
+
                 // Apply synchronized volley cycles strictly to AI-controlled archer formations (Enemy AI + Delegate Command F6)
                 for (int f = 0; f < allyForms.Count; f++)
                 {
@@ -3989,7 +4215,7 @@ namespace SolidWallCohesion
                     }
 
                     bool hasAmmo = FormationHasRangedAmmo(form);
-                    bool volleyWindow = hasAmmo &&
+                    bool volleyWindow = hasAmmo && allowVolleyHold &&
                         ((scenario == TeamTacticalScenario.ArcherVolleyDuel && closestEnemyDist >= 35.0f && closestEnemyDist <= 140.0f) ||
                          (scenario == TeamTacticalScenario.DefensiveAttrition && closestEnemyDist >= 45.0f && closestEnemyDist <= 140.0f));
 
@@ -4018,7 +4244,8 @@ namespace SolidWallCohesion
                             }
                         }
                     }
-                    else if (scenario == TeamTacticalScenario.CounterChargeBrace ||
+                    else if (!allowVolleyHold ||
+                             scenario == TeamTacticalScenario.CounterChargeBrace ||
                              scenario == TeamTacticalScenario.InfantryPushUnderArchers ||
                              scenario == TeamTacticalScenario.FlankAndPin ||
                              !hasAmmo ||
