@@ -887,7 +887,7 @@ namespace SolidWallCohesion
                                       phase == SolidWallCohesionBehavior.ArcherScreenPhase.VolleyInFront ||
                                       phase == SolidWallCohesionBehavior.ArcherScreenPhase.PassThroughRetreat;
 
-            if (activePassOrVolley && edgeGap > 18.0f && !Formation.QuerySystem.IsUnderCavalryChargeFromFront)
+            if (activePassOrVolley && edgeGap > 18.0f && edgeGap <= 125.0f && !Formation.QuerySystem.IsUnderCavalryChargeFromFront)
             {
                 Vec2 screenFacing = ComputeAcyclicWallFacing(Formation, target, dirToEnemy, centerDist);
                 _isHoldingShieldWall = true;

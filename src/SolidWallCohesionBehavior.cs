@@ -134,6 +134,12 @@ namespace SolidWallCohesion
             new ConcurrentDictionary<Team, ArcherScreenPhase>();
         private static readonly Dictionary<Formation, float> ArcherVolleyHoldUntil =
             new Dictionary<Formation, float>();
+        private static readonly Dictionary<Team, float> VolleyStallSince =
+            new Dictionary<Team, float>();
+        private static readonly Dictionary<Team, int> VolleyLastArcherAmmo =
+            new Dictionary<Team, int>();
+        private static readonly Dictionary<Team, float> VolleyStallCooldownUntil =
+            new Dictionary<Team, float>();
         private static readonly Dictionary<int, float> ScavengingAgents = new Dictionary<int, float>();
         private static readonly HashSet<int> HoldFireSuppressedAgents = new HashSet<int>();
         private static readonly object KillLossLock = new object();
@@ -1038,6 +1044,9 @@ namespace SolidWallCohesion
             TeamScenarios.Clear();
             TeamArcherPhases.Clear();
             ArcherVolleyHoldUntil.Clear();
+            VolleyStallSince.Clear();
+            VolleyLastArcherAmmo.Clear();
+            VolleyStallCooldownUntil.Clear();
             ScavengingAgents.Clear();
             lock (KillLossLock)
             {
@@ -4035,15 +4044,22 @@ namespace SolidWallCohesion
                     }
                 }
 
+                float maxVolleyDist = (team.Side == BattleSideEnum.Attacker) ? 105.0f : 125.0f;
+                float stallCooldownUntil = 0f;
+                VolleyStallCooldownUntil.TryGetValue(team, out stallCooldownUntil);
+                bool volleyOnStallCooldown = now < stallCooldownUntil;
+
                 TeamTacticalScenario scenario;
                 if (enemyChargingWithin55m || minInfEdgeGap <= 28.0f)
                 {
                     scenario = TeamTacticalScenario.CounterChargeBrace;
                 }
-                else if (allyArchersWithAmmo >= 8 &&
+                else if (!volleyOnStallCooldown &&
+                         allyArchersWithAmmo >= 8 &&
                          allyArchersWithAmmo * 100 >= Math.Max(1, allyArchersTotal) * 25 &&
-                         (allyRangedPower >= enemyRangedPower * 0.85f || minInfEdgeGap > 65.0f) &&
-                         minInfEdgeGap > 35.0f)
+                         minInfEdgeGap > 40.0f &&
+                         minInfEdgeGap <= maxVolleyDist &&
+                         (allyRangedPower >= enemyRangedPower * 0.85f || minInfEdgeGap > 65.0f))
                 {
                     scenario = TeamTacticalScenario.ArcherVolleyDuel;
                 }
@@ -4132,7 +4148,11 @@ namespace SolidWallCohesion
                             bool archerHasAmmo = FormationHasRangedAmmo(mainArchers);
                             bool archerThreatened = enemyChargingWithin55m || archerClosestInfDist <= 45.0f || archerClosestCavDist <= 75.0f;
 
-                            if (scenario == TeamTacticalScenario.ArcherVolleyDuel && archerHasAmmo && !archerThreatened && minInfEdgeGap > 55.0f)
+                            if (scenario == TeamTacticalScenario.ArcherVolleyDuel &&
+                                archerHasAmmo &&
+                                !archerThreatened &&
+                                minInfEdgeGap > 55.0f &&
+                                minInfEdgeGap <= maxVolleyDist)
                             {
                                 if (archerAheadOfInf < 10.0f)
                                 {
@@ -4154,6 +4174,39 @@ namespace SolidWallCohesion
                                 else
                                 {
                                     screenPhase = ArcherScreenPhase.VolleyInFront;
+                                    int lastAmmo = allyArchersWithAmmo;
+                                    bool hasLast = VolleyLastArcherAmmo.TryGetValue(team, out lastAmmo);
+                                    bool isFiring = mainArchers.QuerySystem.MakingRangedAttackRatio > 0.005f ||
+                                                    (hasLast && allyArchersWithAmmo < lastAmmo);
+                                    if (isFiring || !VolleyStallSince.ContainsKey(team))
+                                    {
+                                        VolleyStallSince[team] = now;
+                                        VolleyLastArcherAmmo[team] = allyArchersWithAmmo;
+                                    }
+                                    else if ((now - VolleyStallSince[team]) >= 12.0f)
+                                    {
+                                        // 12s hill-stall escape: blocked LOS or no shots -> pull archers back & advance!
+                                        VolleyStallCooldownUntil[team] = now + 20.0f;
+                                        VolleyStallSince.Remove(team);
+                                        VolleyLastArcherAmmo.Remove(team);
+                                        scenario = TeamTacticalScenario.FlankAndPin;
+                                        TeamScenarios[team] = scenario;
+
+                                        screenPhase = ArcherScreenPhase.PassThroughRetreat;
+                                        if (IsFormationHoldFireAim(mainArchers) || ArcherVolleyHoldUntil.ContainsKey(mainArchers))
+                                        {
+                                            SetFormationFireAtWill(mainArchers);
+                                        }
+                                        ArcherVolleyHoldUntil.Remove(mainArchers);
+
+                                        Vec2 stallRetPos = infCenter - dirInfToEnemy * 16.0f;
+                                        WorldPosition stallRetWp = BehaviorSolidWallInfantry.MakeSafeWorldPosition(Mission.Scene, stallRetPos, mainArchers);
+                                        if (stallRetWp.IsValid && stallRetWp.GetNavMesh() != UIntPtr.Zero)
+                                        {
+                                            mainArchers.SetMovementOrder(MovementOrder.MovementOrderMove(stallRetWp));
+                                            mainArchers.SetFacingOrder(FacingOrder.FacingOrderLookAtEnemy);
+                                        }
+                                    }
                                 }
                             }
                             else if (archerAheadOfInf > -6.0f && (archerThreatened || !archerHasAmmo || scenario != TeamTacticalScenario.ArcherVolleyDuel))
@@ -4175,6 +4228,11 @@ namespace SolidWallCohesion
                             }
                         }
                     }
+                }
+                if (screenPhase != ArcherScreenPhase.VolleyInFront)
+                {
+                    VolleyStallSince.Remove(team);
+                    VolleyLastArcherAmmo.Remove(team);
                 }
                 TeamArcherPhases[team] = screenPhase;
 
