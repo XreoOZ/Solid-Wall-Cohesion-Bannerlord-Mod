@@ -140,6 +140,10 @@ namespace SolidWallCohesion
             new Dictionary<Team, int>();
         private static readonly Dictionary<Team, float> VolleyStallCooldownUntil =
             new Dictionary<Team, float>();
+        private static readonly Dictionary<Formation, float> FreeFireSalvoNextSyncTime =
+            new Dictionary<Formation, float>();
+        private static readonly Dictionary<Formation, float> FreeFireSalvoReleaseTime =
+            new Dictionary<Formation, float>();
         private static readonly Dictionary<int, float> ScavengingAgents = new Dictionary<int, float>();
         private static readonly HashSet<int> HoldFireSuppressedAgents = new HashSet<int>();
         private static readonly object KillLossLock = new object();
@@ -411,6 +415,8 @@ namespace SolidWallCohesion
             float ignoredF;
             HoldFireAimFormations.TryRemove(form, out ignoredB);
             VolleyFireReleaseUntil.TryRemove(form, out ignoredF);
+            FreeFireSalvoNextSyncTime.Remove(form);
+            FreeFireSalvoReleaseTime.Remove(form);
             UseMeleeFormations[form] = 1;
             ReleaseFormationHoldFireSuppression(form);
             form.SetFiringOrder(FiringOrder.FiringOrderHoldYourFire);
@@ -426,6 +432,8 @@ namespace SolidWallCohesion
             float ignoredF;
             UseMeleeFormations.TryRemove(form, out ignoredB);
             VolleyFireReleaseUntil.TryRemove(form, out ignoredF);
+            FreeFireSalvoNextSyncTime.Remove(form);
+            FreeFireSalvoReleaseTime.Remove(form);
             HoldFireAimFormations[form] = 1;
             // Keep FiringOrder as FireAtWill so native C++ naturally holds the bow equipped
             // without ever fighting for melee every tick!
@@ -447,6 +455,8 @@ namespace SolidWallCohesion
             byte ignoredB;
             HoldFireAimFormations.TryRemove(form, out ignoredB);
             UseMeleeFormations.TryRemove(form, out ignoredB);
+            FreeFireSalvoNextSyncTime.Remove(form);
+            FreeFireSalvoReleaseTime.Remove(form);
             ReleaseFormationHoldFireSuppression(form);
             float now = Mission.Current != null ? Mission.Current.CurrentTime : 0f;
             VolleyFireReleaseUntil[form] = now + 3.0f;
@@ -464,6 +474,8 @@ namespace SolidWallCohesion
             HoldFireAimFormations.TryRemove(form, out ignoredB);
             VolleyFireReleaseUntil.TryRemove(form, out ignoredF);
             UseMeleeFormations.TryRemove(form, out ignoredB);
+            FreeFireSalvoNextSyncTime.Remove(form);
+            FreeFireSalvoReleaseTime.Remove(form);
             ReleaseFormationHoldFireSuppression(form);
             form.SetFiringOrder(FiringOrder.FiringOrderFireAtWill);
         }
@@ -1047,6 +1059,8 @@ namespace SolidWallCohesion
             VolleyStallSince.Clear();
             VolleyLastArcherAmmo.Clear();
             VolleyStallCooldownUntil.Clear();
+            FreeFireSalvoNextSyncTime.Clear();
+            FreeFireSalvoReleaseTime.Clear();
             ScavengingAgents.Clear();
             lock (KillLossLock)
             {
@@ -1212,6 +1226,11 @@ namespace SolidWallCohesion
                                 }
                             }
                         }
+                    }
+
+                    if (isField)
+                    {
+                        UpdateFreeFireSynchronizedSalvos(Mission.CurrentTime);
                     }
                 }
 
@@ -3214,7 +3233,7 @@ namespace SolidWallCohesion
                             AutoSkirmishInitialized[f] = 1;
                         }
                     }
-                    else if (initInfantry && f.QuerySystem.IsInfantryFormation)
+                    else if (initInfantry && f.QuerySystem.IsInfantryFormation && f.IsAIControlled)
                     {
                         if (BehaviorSolidWallInfantry.HasThrownAmmoForSkirmishStart(f))
                         {
@@ -3350,7 +3369,8 @@ namespace SolidWallCohesion
                 }
 
                 bool isArcherClass = form.QuerySystem != null &&
-                                     (form.QuerySystem.IsRangedFormation || form.QuerySystem.IsRangedCavalryFormation);
+                                     (form.QuerySystem.IsRangedFormation || form.QuerySystem.IsRangedCavalryFormation) &&
+                                     FormationHasBowsOrCrossbows(form);
                 if (isArcherClass && IsArcherInScreenPassThrough(form))
                 {
                     // Let UpdateTeamTacticalScenarios drive forward/retreat passage cleanly through infantry gaps!
@@ -3572,6 +3592,37 @@ namespace SolidWallCohesion
             return false;
         }
 
+        private static bool FormationHasBowsOrCrossbows(Formation form)
+        {
+            if (form == null)
+            {
+                return false;
+            }
+            var units = form.UnitsWithoutLooseDetachedOnes;
+            if (units == null || units.Count == 0)
+            {
+                return false;
+            }
+
+            int sampled = 0;
+            int withBow = 0;
+            int step = Math.Max(1, units.Count / 24);
+            for (int i = 0; i < units.Count; i += step)
+            {
+                Agent a = units[i] as Agent;
+                if (a == null || !a.IsActive() || !a.IsHuman || a.Equipment == null)
+                {
+                    continue;
+                }
+                sampled++;
+                if (FindBowOrCrossbowSlotWithAmmo(a) != EquipmentIndex.None)
+                {
+                    withBow++;
+                }
+            }
+            return sampled > 0 && (withBow >= 2 || withBow * 100 >= sampled * 20);
+        }
+
         private static WorldPosition FindBoundarySafeEscapePos(Scene scene, Vec2 origin, Vec2 escapeDir, float distance)
         {
             // Try straight back first, then slide along map edges (+40, -40, +85, -85 deg) so skirmishers never get cornered
@@ -3632,9 +3683,13 @@ namespace SolidWallCohesion
                     var allAgents = Mission.Agents;
                     for (int i = 0; i < allAgents.Count; i++)
                     {
-                        ReleaseHoldFireSuppression(allAgents[i]);
+                        Agent a = allAgents[i];
+                        if (a != null && a.Formation != null && FreeFireSalvoReleaseTime.ContainsKey(a.Formation))
+                        {
+                            continue;
+                        }
+                        ReleaseHoldFireSuppression(a);
                     }
-                    HoldFireSuppressedAgents.Clear();
                 }
                 return;
             }
@@ -3664,7 +3719,7 @@ namespace SolidWallCohesion
 
                     if (!HoldFireAimFormations.ContainsKey(form))
                     {
-                        if (HoldFireSuppressedAgents.Count > 0)
+                        if (HoldFireSuppressedAgents.Count > 0 && !FreeFireSalvoReleaseTime.ContainsKey(form))
                         {
                             ReleaseFormationHoldFireSuppression(form);
                         }
@@ -3947,6 +4002,14 @@ namespace SolidWallCohesion
                     continue;
                 }
 
+                try
+                {
+                    PreventEqualDefenderRetreatTacticPatch.EnsureEqualTeamNotStuckInRetreatTactic(team);
+                }
+                catch
+                {
+                }
+
                 float allyRangedPower = 0f;
                 float allyTotalPower = 0f;
                 int allyArchersWithAmmo = 0;
@@ -4146,20 +4209,49 @@ namespace SolidWallCohesion
                             }
 
                             bool archerHasAmmo = FormationHasRangedAmmo(mainArchers);
-                            bool archerThreatened = enemyChargingWithin55m || archerClosestInfDist <= 45.0f || archerClosestCavDist <= 75.0f;
+                            bool archerThreatened = enemyChargingWithin55m || archerClosestInfDist <= 55.0f || archerClosestCavDist <= 85.0f;
+                            bool earlyDeployEligible = !volleyOnStallCooldown &&
+                                                       archerHasAmmo &&
+                                                       !archerThreatened &&
+                                                       allyArchersWithAmmo >= 8 &&
+                                                       allyArchersWithAmmo * 100 >= Math.Max(1, allyArchersTotal) * 25 &&
+                                                       allyRangedPower >= enemyRangedPower * 0.85f &&
+                                                       minInfEdgeGap > maxVolleyDist &&
+                                                       minInfEdgeGap <= 200.0f &&
+                                                       scenario != TeamTacticalScenario.CounterChargeBrace;
 
-                            if (scenario == TeamTacticalScenario.ArcherVolleyDuel &&
-                                archerHasAmmo &&
-                                !archerThreatened &&
-                                minInfEdgeGap > 55.0f &&
-                                minInfEdgeGap <= maxVolleyDist)
+                            if ((scenario == TeamTacticalScenario.ArcherVolleyDuel &&
+                                 archerHasAmmo &&
+                                 !archerThreatened &&
+                                 minInfEdgeGap > 55.0f &&
+                                 minInfEdgeGap <= maxVolleyDist) ||
+                                earlyDeployEligible)
                             {
+                                float maxAhead = Math.Max(0f, minInfEdgeGap - 45.0f);
+                                float desiredAhead = Math.Min(16.0f, maxAhead);
+                                Vec2 forwardPos = infCenter + dirInfToEnemy * desiredAhead;
+
                                 if (archerAheadOfInf < 10.0f)
                                 {
                                     screenPhase = ArcherScreenPhase.PassThroughForward;
-                                    float maxAhead = Math.Max(0f, minInfEdgeGap - 45.0f);
-                                    float desiredAhead = Math.Min(16.0f, maxAhead);
-                                    Vec2 forwardPos = infCenter + dirInfToEnemy * desiredAhead;
+                                    WorldPosition fwdWp = BehaviorSolidWallInfantry.MakeSafeWorldPosition(Mission.Scene, forwardPos, mainArchers);
+                                    if (fwdWp.IsValid && fwdWp.GetNavMesh() != UIntPtr.Zero)
+                                    {
+                                        if (mainArchers.ArrangementOrder.OrderEnum != ArrangementOrder.ArrangementOrderEnum.Loose)
+                                        {
+                                            mainArchers.SetArrangementOrder(ArrangementOrder.ArrangementOrderLoose);
+                                        }
+                                        mainArchers.SetMovementOrder(MovementOrder.MovementOrderMove(fwdWp));
+                                        mainArchers.SetFacingOrder(FacingOrder.FacingOrderLookAtEnemy);
+                                    }
+                                }
+                                else if (minInfEdgeGap > maxVolleyDist)
+                                {
+                                    // Early-deploy approach phase: keep archers pacing ahead of advancing infantry;
+                                    // do NOT run the 12s hill-stall timer yet because we're still outside volley range.
+                                    screenPhase = ArcherScreenPhase.VolleyInFront;
+                                    VolleyStallSince.Remove(team);
+                                    VolleyLastArcherAmmo.Remove(team);
                                     WorldPosition fwdWp = BehaviorSolidWallInfantry.MakeSafeWorldPosition(Mission.Scene, forwardPos, mainArchers);
                                     if (fwdWp.IsValid && fwdWp.GetNavMesh() != UIntPtr.Zero)
                                     {
@@ -4209,7 +4301,7 @@ namespace SolidWallCohesion
                                     }
                                 }
                             }
-                            else if (archerAheadOfInf > -6.0f && (archerThreatened || !archerHasAmmo || scenario != TeamTacticalScenario.ArcherVolleyDuel))
+                            else if (archerAheadOfInf > -6.0f && (archerThreatened || !archerHasAmmo || (scenario != TeamTacticalScenario.ArcherVolleyDuel && !earlyDeployEligible)))
                             {
                                 screenPhase = ArcherScreenPhase.PassThroughRetreat;
                                 if (IsFormationHoldFireAim(mainArchers) || ArcherVolleyHoldUntil.ContainsKey(mainArchers))
@@ -4534,6 +4626,139 @@ namespace SolidWallCohesion
                     claimed.Add(best);
                     ScavengingAgents[archer.Index] = now;
                     archer.HumanAIComponent.MoveToUsableGameObject(best, null, Agent.AIScriptedFrameFlags.None);
+                }
+            }
+        }
+
+        private void UpdateFreeFireSynchronizedSalvos(float now)
+        {
+            if (Mission == null || Mission.Teams == null)
+            {
+                return;
+            }
+
+            var teams = Mission.Teams;
+            for (int t = 0; t < teams.Count; t++)
+            {
+                Team team = teams[t];
+                if (team == null || !team.IsValid || team.FormationsIncludingEmpty == null)
+                {
+                    continue;
+                }
+
+                var forms = team.FormationsIncludingEmpty;
+                for (int f = 0; f < forms.Count; f++)
+                {
+                    Formation form = forms[f];
+                    if (form == null)
+                    {
+                        continue;
+                    }
+
+                    bool eligible = form.CountOfUnits >= 5 &&
+                                    form.QuerySystem != null &&
+                                    (form.QuerySystem.IsRangedFormation || form.QuerySystem.IsRangedCavalryFormation) &&
+                                    FormationHasBowsOrCrossbows(form) &&
+                                    form.FiringOrder.OrderEnum == FiringOrder.RangedWeaponUsageOrderEnum.FireAtWill &&
+                                    !HoldFireAimFormations.ContainsKey(form) &&
+                                    !UseMeleeFormations.ContainsKey(form) &&
+                                    !VolleyFireReleaseUntil.ContainsKey(form) &&
+                                    !IsArcherInScreenPassThrough(form);
+
+                    if (!eligible)
+                    {
+                        if (FreeFireSalvoReleaseTime.ContainsKey(form) && !HoldFireAimFormations.ContainsKey(form))
+                        {
+                            ReleaseFormationHoldFireSuppression(form);
+                        }
+                        FreeFireSalvoReleaseTime.Remove(form);
+                        FreeFireSalvoNextSyncTime.Remove(form);
+                        continue;
+                    }
+
+                    float closestEnemyDist = float.MaxValue;
+                    Vec2 myCenter = form.CachedAveragePosition;
+                    for (int ot = 0; ot < teams.Count; ot++)
+                    {
+                        Team other = teams[ot];
+                        if (other == null || !other.IsValid || !team.IsEnemyOf(other) || other.FormationsIncludingEmpty == null)
+                        {
+                            continue;
+                        }
+                        var enemyForms = other.FormationsIncludingEmpty;
+                        for (int efIdx = 0; efIdx < enemyForms.Count; efIdx++)
+                        {
+                            Formation ef = enemyForms[efIdx];
+                            if (ef == null || ef.CountOfUnits <= 0)
+                            {
+                                continue;
+                            }
+                            float edge = Math.Max(0f, myCenter.Distance(ef.CachedAveragePosition) - form.Depth * 0.5f - ef.Depth * 0.5f);
+                            if (edge < closestEnemyDist)
+                            {
+                                closestEnemyDist = edge;
+                            }
+                        }
+                    }
+
+                    if (closestEnemyDist <= 25.0f || closestEnemyDist > 145.0f)
+                    {
+                        if (FreeFireSalvoReleaseTime.ContainsKey(form))
+                        {
+                            ReleaseFormationHoldFireSuppression(form);
+                        }
+                        FreeFireSalvoReleaseTime.Remove(form);
+                        FreeFireSalvoNextSyncTime.Remove(form);
+                        continue;
+                    }
+
+                    float releaseAt;
+                    if (FreeFireSalvoReleaseTime.TryGetValue(form, out releaseAt))
+                    {
+                        if (now >= releaseAt)
+                        {
+                            ReleaseFormationHoldFireSuppression(form);
+                            FreeFireSalvoReleaseTime.Remove(form);
+                            FreeFireSalvoNextSyncTime[form] = now + 3.2f;
+                        }
+                        continue;
+                    }
+
+                    float nextSyncAt;
+                    if (!FreeFireSalvoNextSyncTime.TryGetValue(form, out nextSyncAt))
+                    {
+                        FreeFireSalvoNextSyncTime[form] = now + 3.2f;
+                        continue;
+                    }
+
+                    if (now >= nextSyncAt)
+                    {
+                        var units = form.UnitsWithoutLooseDetachedOnes;
+                        if (units != null)
+                        {
+                            for (int u = 0; u < units.Count; u++)
+                            {
+                                Agent agent = units[u] as Agent;
+                                if (agent == null || !agent.IsActive() || !agent.IsHuman || !agent.IsAIControlled || agent.IsMainAgent || agent.Equipment == null)
+                                {
+                                    continue;
+                                }
+                                if (FindBowOrCrossbowSlotWithAmmo(agent) == EquipmentIndex.None)
+                                {
+                                    continue;
+                                }
+                                if (IsEnemyWithinRadius(agent, 6.5f))
+                                {
+                                    continue;
+                                }
+                                agent.SetAutomaticTargetSelection(false);
+                                agent.InvalidateTargetAgent();
+                                HoldFireSuppressedAgents.Add(agent.Index);
+                            }
+                        }
+                        FreeFireSalvoNextSyncTime.Remove(form);
+                        FreeFireSalvoReleaseTime[form] = now + 0.85f;
+                    }
                 }
             }
         }
