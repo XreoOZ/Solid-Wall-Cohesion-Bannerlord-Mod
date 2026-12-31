@@ -40,8 +40,8 @@ namespace SolidWallCohesion
         private static float ChargeExhaustionMoraleShock { get { return Cfg != null ? Cfg.ChargeExhaustionMoraleShock : 1.0f; } }
         private static bool EnableAIArcherAutoSkirmish { get { return Cfg == null || Cfg.EnableAIArcherAutoSkirmish; } }
         private static bool EnableInfantryAutoSkirmish { get { return Cfg == null || Cfg.EnableInfantryAutoSkirmish; } }
-        private static float SkirmishArcherInfantryDist { get { return Cfg != null ? Cfg.SkirmishArcherInfantryDist : 100.0f; } }
-        private static float SkirmishArcherCavalryDist { get { return Cfg != null ? Cfg.SkirmishArcherCavalryDist : 150.0f; } }
+        private static float SkirmishArcherInfantryDist { get { return Cfg != null ? Cfg.GetArcherInfantrySkirmishDist() : 35.0f; } }
+        private static float SkirmishArcherCavalryDist { get { return Cfg != null ? Cfg.GetArcherCavalrySkirmishDist() : 60.0f; } }
         private static bool KeepBowOnHoldFire { get { return Cfg == null || Cfg.KeepBowOnHoldFire; } }
 
         internal const byte WallStatusNeutral = 0;
@@ -105,6 +105,12 @@ namespace SolidWallCohesion
             new ConcurrentDictionary<Formation, byte>();
         private static readonly ConcurrentDictionary<Formation, float> SkirmishDisabledAtTime =
             new ConcurrentDictionary<Formation, float>();
+        private static readonly ConcurrentDictionary<Formation, byte> HoldFireAimFormations =
+            new ConcurrentDictionary<Formation, byte>();
+        private static readonly ConcurrentDictionary<Formation, float> VolleyFireReleaseUntil =
+            new ConcurrentDictionary<Formation, float>();
+        private static readonly ConcurrentDictionary<Formation, byte> UseMeleeFormations =
+            new ConcurrentDictionary<Formation, byte>();
         private static readonly object KillLossLock = new object();
 
         private float _postDeployTimer;
@@ -116,7 +122,6 @@ namespace SolidWallCohesion
         private float _warcryTimer;
         private float _skirmishTimer;
         private float _deploySkirmishInitTimer;
-        private float _holdFireBowTimer;
         private float _nextWarcryInterval = 1.6f;
         private bool _hasLoggedError;
         private OrderController _subscribedOrderController;
@@ -334,6 +339,92 @@ namespace SolidWallCohesion
         internal static bool IsFormationSkirmishing(Formation form)
         {
             return form != null && SkirmishingFormations.ContainsKey(form);
+        }
+
+        internal static void SetFormationUseMelee(Formation form)
+        {
+            if (form == null)
+            {
+                return;
+            }
+            byte ignoredB;
+            float ignoredF;
+            HoldFireAimFormations.TryRemove(form, out ignoredB);
+            VolleyFireReleaseUntil.TryRemove(form, out ignoredF);
+            UseMeleeFormations[form] = 1;
+            form.SetFiringOrder(FiringOrder.FiringOrderHoldYourFire);
+        }
+
+        internal static void SetFormationHoldFireAim(Formation form)
+        {
+            if (form == null)
+            {
+                return;
+            }
+            byte ignoredB;
+            float ignoredF;
+            UseMeleeFormations.TryRemove(form, out ignoredB);
+            VolleyFireReleaseUntil.TryRemove(form, out ignoredF);
+            HoldFireAimFormations[form] = 1;
+            form.SetFiringOrder(FiringOrder.FiringOrderHoldYourFire);
+        }
+
+        internal static void TriggerSynchronizedVolleyFire(Formation form)
+        {
+            if (form == null)
+            {
+                return;
+            }
+            byte ignoredB;
+            HoldFireAimFormations.TryRemove(form, out ignoredB);
+            UseMeleeFormations.TryRemove(form, out ignoredB);
+            float now = Mission.Current != null ? Mission.Current.CurrentTime : 0f;
+            VolleyFireReleaseUntil[form] = now + 2.2f;
+            form.SetFiringOrder(FiringOrder.FiringOrderFireAtWill);
+        }
+
+        internal static void SetFormationFireAtWill(Formation form)
+        {
+            if (form == null)
+            {
+                return;
+            }
+            byte ignoredB;
+            float ignoredF;
+            HoldFireAimFormations.TryRemove(form, out ignoredB);
+            VolleyFireReleaseUntil.TryRemove(form, out ignoredF);
+            UseMeleeFormations.TryRemove(form, out ignoredB);
+            form.SetFiringOrder(FiringOrder.FiringOrderFireAtWill);
+        }
+
+        internal static bool IsFormationHoldFireAim(Formation form)
+        {
+            return form != null && HoldFireAimFormations.ContainsKey(form);
+        }
+
+        internal static bool IsFormationUseMelee(Formation form)
+        {
+            return form != null && UseMeleeFormations.ContainsKey(form);
+        }
+
+        internal static bool IsFormationInVolleyRelease(Formation form)
+        {
+            return form != null && VolleyFireReleaseUntil.ContainsKey(form);
+        }
+
+        internal static bool ShouldBlockMeleeSwapInHoldFire(Formation form)
+        {
+            if (form == null)
+            {
+                return false;
+            }
+            if (HoldFireAimFormations.ContainsKey(form))
+            {
+                return true;
+            }
+            return KeepBowOnHoldFire &&
+                   form.FiringOrder.OrderEnum == FiringOrder.RangedWeaponUsageOrderEnum.HoldYourFire &&
+                   !UseMeleeFormations.ContainsKey(form);
         }
 
         internal static void GetFormationRecentKillLoss(Formation form, float now, float windowSeconds, out int kills, out int losses)
@@ -759,7 +850,6 @@ namespace SolidWallCohesion
             AutoSkirmishInitialized.Clear();
             _skirmishTimer = 0f;
             _deploySkirmishInitTimer = 0f;
-            _holdFireBowTimer = 0f;
             CachedCombatGaps.Clear();
             CachedFormationThrowRanges.Clear();
             UnderMissileFireUntil.Clear();
@@ -776,6 +866,9 @@ namespace SolidWallCohesion
             SkirmishStartedWithAmmo.Clear();
             UserManuallyDisabledSkirmish.Clear();
             SkirmishDisabledAtTime.Clear();
+            HoldFireAimFormations.Clear();
+            VolleyFireReleaseUntil.Clear();
+            UseMeleeFormations.Clear();
             lock (KillLossLock)
             {
                 FormationRecentKills.Clear();
@@ -915,14 +1008,37 @@ namespace SolidWallCohesion
                     }
                 }
 
-                _holdFireBowTimer += dt;
-                if (_holdFireBowTimer >= 0.30f)
+                // Process synchronized volley timers & keep bows drawn every frame (ZERO sword-flicker!)
+                if (VolleyFireReleaseUntil.Count > 0)
                 {
-                    _holdFireBowTimer = 0f;
-                    if (KeepBowOnHoldFire)
+                    float nowTime = Mission.CurrentTime;
+                    List<Formation> finishVolley = null;
+                    foreach (KeyValuePair<Formation, float> vk in VolleyFireReleaseUntil)
                     {
-                        UpdateHoldFireKeepBowsReady();
+                        if (vk.Key == null || vk.Key.CountOfUnits <= 0 || nowTime >= vk.Value)
+                        {
+                            if (finishVolley == null) finishVolley = new List<Formation>();
+                            finishVolley.Add(vk.Key);
+                        }
                     }
+                    if (finishVolley != null)
+                    {
+                        for (int vi = 0; vi < finishVolley.Count; vi++)
+                        {
+                            Formation vf = finishVolley[vi];
+                            float ignoredTime;
+                            VolleyFireReleaseUntil.TryRemove(vf, out ignoredTime);
+                            if (vf != null && vf.CountOfUnits > 0)
+                            {
+                                SetFormationHoldFireAim(vf);
+                            }
+                        }
+                    }
+                }
+
+                if (HoldFireAimFormations.Count > 0 || KeepBowOnHoldFire)
+                {
+                    UpdateHoldFireKeepBowsReady();
                 }
 
                 if (ShowMoraleBar)
@@ -1020,7 +1136,10 @@ namespace SolidWallCohesion
 
             if (IsFormationSkirmishing(form))
             {
-                if (!BehaviorSolidWallInfantry.HasThrownAmmoRemaining(form) || IsFormationEngagedInMelee(form, now) || trueFrontGap <= 2.5f)
+                if (!BehaviorSolidWallInfantry.HasThrownAmmoRemaining(form) ||
+                    IsFormationEngagedInMelee(form, now) ||
+                    trueFrontGap <= 10.0f ||
+                    (IsFormationCharging(enemy) && trueFrontGap <= 22.0f))
                 {
                     SetFormationSkirmishing(form, false);
                 }
@@ -1237,7 +1356,7 @@ namespace SolidWallCohesion
                 return 0.90f;
             }
 
-            // Sample up to 32 active infantrymen and scale directly from actual equipped WeaponLength (including RBM!):
+            // Sample up to 64 active infantrymen and scale directly from actual equipped WeaponLength (including RBM!):
             // Prioritize CURRENTLY WIELDED melee weapon length so short-sword/axe troops close right in
             // instead of stopping at a long spear's distance they aren't holding.
             //   - 0.85m sword -> ~0.53m
@@ -1246,9 +1365,11 @@ namespace SolidWallCohesion
             //   - 2.10m spear -> ~1.30m
             //   - 2.80m pike  -> ~1.74m
             //   - 3.80m pike  -> ~2.36m
-            // Taking the 30th percentile guarantees >= 70% of any mixed-weapon regiment can physically strike!
-            List<float> strikeDists = new List<float>(32);
-            int step = Math.Max(1, units.Count / 32);
+            // Taking the minimum effective reach ensures even a single short-melee soldier in a mixed formation
+            // can close in and fight back rather than standing out of reach getting killed.
+            float minDist = float.MaxValue;
+            int sampledCount = 0;
+            int step = Math.Max(1, units.Count / 64);
             for (int i = 0; i < units.Count; i += step)
             {
                 Agent a = units[i] as Agent;
@@ -1257,7 +1378,7 @@ namespace SolidWallCohesion
                     continue;
                 }
 
-                float lenM = 0f;
+                float effectiveDist = 0f;
                 MissionWeapon wielded = a.WieldedWeapon;
                 if (!wielded.IsEmpty && wielded.CurrentUsageItem != null &&
                     wielded.CurrentUsageItem.IsMeleeWeapon &&
@@ -1265,30 +1386,32 @@ namespace SolidWallCohesion
                     !wielded.CurrentUsageItem.IsRangedWeapon &&
                     wielded.CurrentUsageItem.WeaponLength > 0)
                 {
-                    lenM = wielded.CurrentUsageItem.WeaponLength / 100.0f;
+                    WeaponComponentData wd = wielded.CurrentUsageItem;
+                    float realLen = wd.GetRealWeaponLength();
+                    if (realLen <= 0.05f) realLen = wd.WeaponLength / 100.0f;
+                    effectiveDist = (wd.SweetSpotReach > 0.25f && wd.SweetSpotReach <= realLen) ? wd.SweetSpotReach : (realLen * 0.75f);
                 }
                 else
                 {
-                    lenM = GetLongestPureMeleeReachMeters(a);
+                    float realLen = GetLongestPureMeleeReachMeters(a);
+                    effectiveDist = realLen * 0.75f;
                 }
 
-                float effectiveDist = lenM * 0.62f;
                 if (effectiveDist < 0.45f) effectiveDist = 0.45f;
                 if (effectiveDist > 2.60f) effectiveDist = 2.60f;
-                strikeDists.Add(effectiveDist);
+                sampledCount++;
+                if (effectiveDist < minDist)
+                {
+                    minDist = effectiveDist;
+                }
             }
 
-            if (strikeDists.Count == 0)
+            if (sampledCount == 0)
             {
                 return 0.90f;
             }
 
-            strikeDists.Sort();
-            int p30Index = (int)(strikeDists.Count * 0.30f);
-            if (p30Index < 0) p30Index = 0;
-            if (p30Index >= strikeDists.Count) p30Index = strikeDists.Count - 1;
-
-            return strikeDists[p30Index];
+            return minDist;
         }
 
         private static float GetLongestPureMeleeReachMeters(Agent agent)
@@ -1298,7 +1421,7 @@ namespace SolidWallCohesion
                 return 0.95f;
             }
 
-            int bestLen = 0;
+            float bestLen = 0f;
             if (agent.Equipment != null)
             {
                 for (int s = (int)EquipmentIndex.Weapon0; s <= (int)EquipmentIndex.Weapon3; s++)
@@ -1313,22 +1436,28 @@ namespace SolidWallCohesion
                         continue;
                     }
                     WeaponComponentData wd = w.CurrentUsageItem;
-                    if (wd.IsMeleeWeapon && !wd.IsShield && !wd.IsRangedWeapon && wd.WeaponLength > bestLen)
+                    if (wd.IsMeleeWeapon && !wd.IsShield && !wd.IsRangedWeapon && wd.WeaponLength > 0)
                     {
-                        bestLen = wd.WeaponLength;
+                        float realLen = wd.GetRealWeaponLength();
+                        if (realLen <= 0.05f) realLen = wd.WeaponLength / 100.0f;
+                        if (realLen > bestLen)
+                        {
+                            bestLen = realLen;
+                        }
                     }
                 }
             }
 
-            if (bestLen > 0)
+            if (bestLen > 0f)
             {
-                return bestLen / 100.0f;
+                return bestLen;
             }
 
             MissionWeapon wielded = agent.WieldedWeapon;
             if (!wielded.IsEmpty && wielded.CurrentUsageItem != null && wielded.CurrentUsageItem.IsMeleeWeapon && wielded.CurrentUsageItem.WeaponLength > 0)
             {
-                return wielded.CurrentUsageItem.WeaponLength / 100.0f;
+                float realLen = wielded.CurrentUsageItem.GetRealWeaponLength();
+                return realLen > 0.05f ? realLen : (wielded.CurrentUsageItem.WeaponLength / 100.0f);
             }
 
             return 0.95f;
@@ -1377,7 +1506,8 @@ namespace SolidWallCohesion
                 // Collect all pure melee weapons carried by this soldier (handles 2 spears, spear+sword, pike+spear+sword, etc.)
                 int meleeCount = 0;
                 EquipmentIndex currentSlot = agent.GetPrimaryWieldedItemIndex();
-                float currentLenM = wielded.CurrentUsageItem.WeaponLength / 100.0f;
+                float curRealLen = wielded.CurrentUsageItem.GetRealWeaponLength();
+                float currentLenM = curRealLen > 0.05f ? curRealLen : (wielded.CurrentUsageItem.WeaponLength / 100.0f);
                 bool currentIsPolearm = wielded.CurrentUsageItem.IsPolearm || currentLenM >= 1.50f;
                 bool carriesPolearm = currentIsPolearm;
 
@@ -1390,7 +1520,8 @@ namespace SolidWallCohesion
                         w.CurrentUsageItem.WeaponLength > 0)
                     {
                         meleeCount++;
-                        float wLenM = w.CurrentUsageItem.WeaponLength / 100.0f;
+                        float wRealLen = w.CurrentUsageItem.GetRealWeaponLength();
+                        float wLenM = wRealLen > 0.05f ? wRealLen : (w.CurrentUsageItem.WeaponLength / 100.0f);
                         if (w.CurrentUsageItem.IsPolearm || wLenM >= 1.50f)
                         {
                             carriesPolearm = true;
@@ -1470,7 +1601,8 @@ namespace SolidWallCohesion
                         continue;
                     }
 
-                    float lenM = wd.WeaponLength / 100.0f;
+                    float realLen = wd.GetRealWeaponLength();
+                    float lenM = realLen > 0.05f ? realLen : (wd.WeaponLength / 100.0f);
                     bool isPolearm = wd.IsPolearm || lenM >= 1.50f;
                     float minComfort = isPolearm ? (lenM * 0.55f) : 0.0f;
                     float maxReach = lenM + 0.35f;
@@ -3046,8 +3178,8 @@ namespace SolidWallCohesion
                     BehaviorSolidWallInfantry.ReleaseShieldForThrowers(form);
                 }
 
-                float panicEscapeDist = isArcherClass ? 26.0f : 8.0f;
-                float scootEscapeDist = isArcherClass ? 22.0f : 6.0f;
+                float panicEscapeDist = Cfg != null ? Cfg.GetArcherPanicEscapeDist() : 18.0f;
+                float scootEscapeDist = Cfg != null ? Cfg.GetArcherScootEscapeDist() : 14.0f;
 
                 // Ensure escape direction is valid
                 Vec2 escapeDir;
@@ -3232,9 +3364,15 @@ namespace SolidWallCohesion
                     {
                         continue;
                     }
-                    if (form.FiringOrder.OrderEnum != FiringOrder.RangedWeaponUsageOrderEnum.HoldYourFire)
+                    bool explicitAim = HoldFireAimFormations.ContainsKey(form);
+                    if (!explicitAim)
                     {
-                        continue;
+                        if (!KeepBowOnHoldFire ||
+                            form.FiringOrder.OrderEnum != FiringOrder.RangedWeaponUsageOrderEnum.HoldYourFire ||
+                            UseMeleeFormations.ContainsKey(form))
+                        {
+                            continue;
+                        }
                     }
 
                     var units = form.UnitsWithoutLooseDetachedOnes;
@@ -3263,11 +3401,6 @@ namespace SolidWallCohesion
                             continue;
                         }
 
-                        if (agent.GetPrimaryWieldedItemIndex() == bowSlot)
-                        {
-                            continue;
-                        }
-
                         // Let archers pull melee if an active enemy is dangerously close (<= 6.5m)
                         _nearbyBuffer.Clear();
                         Mission.GetNearbyEnemyAgents(agent.Position.AsVec2, 6.5f, agent.Team, _nearbyBuffer);
@@ -3284,14 +3417,22 @@ namespace SolidWallCohesion
 
                         if (!enemyInMeleeDanger)
                         {
-                            agent.TryToWieldWeaponInSlot(bowSlot, Agent.WeaponWieldActionType.Instant, false);
+                            if (agent.GetPrimaryWieldedItemIndex() != bowSlot)
+                            {
+                                agent.TryToWieldWeaponInSlot(bowSlot, Agent.WeaponWieldActionType.Instant, false);
+                            }
+                            if (explicitAim)
+                            {
+                                // Hold drawn/ready posture so archers loose simultaneously on "FIRE!"
+                                agent.MovementFlags |= Agent.MovementControlFlag.AttackDown;
+                            }
                         }
                     }
                 }
             }
         }
 
-        private static EquipmentIndex FindBowOrCrossbowSlotWithAmmo(Agent agent)
+        internal static EquipmentIndex FindBowOrCrossbowSlotWithAmmo(Agent agent)
         {
             EquipmentIndex bowSlot = EquipmentIndex.None;
             ItemObject.ItemTypeEnum neededAmmoType = ItemObject.ItemTypeEnum.Invalid;

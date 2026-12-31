@@ -211,10 +211,6 @@ namespace SolidWallCohesion
                 ArrangementOrder.ArrangementOrderEnum curArr = Formation.ArrangementOrder.OrderEnum;
                 if (_state == WallState.JavelinVolley)
                 {
-                    if (curArr == ArrangementOrder.ArrangementOrderEnum.ShieldWall)
-                    {
-                        Formation.SetArrangementOrder(ArrangementOrder.ArrangementOrderLine);
-                    }
                     Formation.SetFiringOrder(FiringOrder.FiringOrderFireAtWill);
                     ReleaseShieldForThrowers(Formation);
                 }
@@ -372,18 +368,20 @@ namespace SolidWallCohesion
             bool withinInfantryTrigger = edgeGap <= ShieldWallInfantryTriggerDist;
 
             // =================================================================
-            // INFANTRY AUTO-SKIRMISH (HOLD & DEPLETE THROWABLES — ZERO MAJU-MUNDUR!):
-            // Marches cohesively until inside dynamic weapon-based throwing range,
-            // then HOLDS GROUND in Line + FireAtWill until ALL throwables are depleted
-            // (or enemy closes to melee <= 4.5m, or 12s stalemate). Then auto-turns OFF
-            // and resumes disciplined Shield Wall advance/melee!
+            // INFANTRY AUTO-SKIRMISH (HOLD & THROW IN SHIELD WALL — 50% THRESHOLD!):
+            // Requires >= 50% of sampled soldiers carrying throwables.
+            // Keeps Shield Wall intact while throwing (ZERO flip-flop to Line!).
+            // Immediately turns OFF on: <50% throwers, enemy Charging <= 22m, edgeGap <= 10m,
+            // actual melee engagement, or 5.0s zero-throw timeout (breaks Inf-vs-Inf deadlock!).
+            // Remaining throwers can STILL throw inside Shield Wall afterward!
             // =================================================================
             if (SolidWallCohesionBehavior.IsFormationSkirmishing(Formation))
             {
                 int skWithAmmo, skSampled, skTotalAmmo;
                 CountThrownAmmo(Formation, out skWithAmmo, out skSampled, out skTotalAmmo);
-                bool hasRemaining = skSampled > 0 && skWithAmmo > 0 && (skSampled < 15 || skWithAmmo * 100 >= skSampled * 4);
-                if (!hasRemaining || SolidWallCohesionBehavior.IsFormationEngagedInMelee(Formation, now) || edgeGap <= 2.5f)
+                bool hasRemaining = skSampled > 0 && skWithAmmo > 0 && (skWithAmmo * 100 >= skSampled * 50);
+                bool enemyChargingClose = SolidWallCohesionBehavior.IsFormationCharging(target) && edgeGap <= 22.0f;
+                if (!hasRemaining || enemyChargingClose || edgeGap <= 10.0f || SolidWallCohesionBehavior.IsFormationEngagedInMelee(Formation, now))
                 {
                     _skirmishActiveSince = -999f;
                     _skirmishLastAmmoCount = -1;
@@ -392,11 +390,18 @@ namespace SolidWallCohesion
                 else
                 {
                     float throwRange = SolidWallCohesionBehavior.GetCachedFormationThrowRange(Formation);
+                    // Break Infantry-vs-Infantry Skirmish deadlock: Attacker or advantaged side closes to 0.75 * throwRange
+                    if (SolidWallCohesionBehavior.IsFormationSkirmishing(target) &&
+                        (Formation.Team.Side == BattleSideEnum.Attacker || SolidWallCohesionBehavior.GetFormationPowerAdvantageRatio(Formation) >= 1.0f))
+                    {
+                        throwRange *= 0.75f;
+                    }
+
                     if (edgeGap > throwRange)
                     {
                         _skirmishActiveSince = -999f;
                         _holdPos = WorldPosition.Invalid;
-                        _isHoldingShieldWall = underMissileThreat;
+                        _isHoldingShieldWall = underMissileThreat || withinInfantryTrigger;
                         Vec2 approachFacing = ComputeAcyclicWallFacing(Formation, target, dirToEnemy, centerDist);
                         float legDist = 24.0f;
                         Vec2 engageCenter = ComputeEngagementCenter(enemyCenter, approachFacing, enemyHalfExtent, myHalfDepth, combatGap);
@@ -415,7 +420,7 @@ namespace SolidWallCohesion
                         _skirmishLastAmmoCount = skTotalAmmo;
                     }
 
-                    if ((now - _skirmishActiveSince) >= 12.0f)
+                    if ((now - _skirmishActiveSince) >= 5.0f)
                     {
                         _skirmishActiveSince = -999f;
                         _skirmishLastAmmoCount = -1;
@@ -423,11 +428,8 @@ namespace SolidWallCohesion
                     }
                     else
                     {
-                        _isHoldingShieldWall = false;
-                        if (Formation.ArrangementOrder.OrderEnum == ArrangementOrder.ArrangementOrderEnum.ShieldWall)
-                        {
-                            Formation.SetArrangementOrder(ArrangementOrder.ArrangementOrderLine);
-                        }
+                        // STAY IN SHIELD WALL while throwing — never flip-flop to Line!
+                        _isHoldingShieldWall = underMissileThreat || withinInfantryTrigger || edgeGap <= 35.0f;
                         Formation.SetFiringOrder(FiringOrder.FiringOrderFireAtWill);
                         ReleaseShieldForThrowers(Formation);
 
@@ -602,11 +604,7 @@ namespace SolidWallCohesion
                 }
                 else
                 {
-                    _isHoldingShieldWall = false;
-                    if (Formation.ArrangementOrder.OrderEnum == ArrangementOrder.ArrangementOrderEnum.ShieldWall)
-                    {
-                        Formation.SetArrangementOrder(ArrangementOrder.ArrangementOrderLine);
-                    }
+                    _isHoldingShieldWall = true;
                     Formation.SetFiringOrder(FiringOrder.FiringOrderFireAtWill);
                     ReleaseShieldForThrowers(Formation);
                     WorldPosition hold = GetOrCreateHoldPosition(myCenter);
@@ -635,11 +633,7 @@ namespace SolidWallCohesion
                     TransitionTo(WallState.JavelinVolley, now, myCenter);
                     _volleyLastActiveTime = now;
                     _volleyLastAmmoCount = totalAmmo;
-                    _isHoldingShieldWall = false;
-                    if (Formation.ArrangementOrder.OrderEnum == ArrangementOrder.ArrangementOrderEnum.ShieldWall)
-                    {
-                        Formation.SetArrangementOrder(ArrangementOrder.ArrangementOrderLine);
-                    }
+                    _isHoldingShieldWall = true;
                     Formation.SetFiringOrder(FiringOrder.FiringOrderFireAtWill);
                     ReleaseShieldForThrowers(Formation);
                     WorldPosition hold = GetOrCreateHoldPosition(myCenter);
@@ -1415,7 +1409,7 @@ namespace SolidWallCohesion
             }
             int withAmmo, sampled, totalAmmo;
             CountThrownAmmo(form, out withAmmo, out sampled, out totalAmmo);
-            return sampled > 0 && withAmmo > 0 && withAmmo * 100 >= sampled * 5;
+            return sampled > 0 && withAmmo > 0 && withAmmo * 100 >= sampled * 50;
         }
 
         internal static bool HasThrownAmmoRemaining(Formation form)
@@ -1426,7 +1420,7 @@ namespace SolidWallCohesion
             }
             int withAmmo, sampled, totalAmmo;
             CountThrownAmmo(form, out withAmmo, out sampled, out totalAmmo);
-            return sampled > 0 && withAmmo > 0 && (sampled < 15 || withAmmo * 100 >= sampled * 4);
+            return sampled > 0 && withAmmo > 0 && withAmmo * 100 >= sampled * 50;
         }
 
         internal static void CountThrownAmmo(Formation form, out int withAmmo, out int sampled, out int totalAmmo)

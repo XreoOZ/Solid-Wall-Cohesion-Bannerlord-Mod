@@ -757,7 +757,8 @@ namespace SolidWallCohesion
             MissionWeapon wielded = agent.WieldedWeapon;
             if (!wielded.IsEmpty && wielded.CurrentUsageItem != null && wielded.CurrentUsageItem.IsMeleeWeapon && wielded.CurrentUsageItem.WeaponLength > 0)
             {
-                reachM = wielded.CurrentUsageItem.WeaponLength / 100.0f;
+                float realLen = wielded.CurrentUsageItem.GetRealWeaponLength();
+                reachM = realLen > 0.05f ? realLen : (wielded.CurrentUsageItem.WeaponLength / 100.0f);
             }
 
             float tightReach = Math.Max(1.35f, Math.Min(2.35f, reachM + 0.35f));
@@ -845,7 +846,9 @@ namespace SolidWallCohesion
                         MissionWeapon w = __instance.WieldedWeapon;
                         if (!w.IsEmpty && w.CurrentUsageItem != null && w.CurrentUsageItem.IsMeleeWeapon && w.CurrentUsageItem.WeaponLength > 0)
                         {
-                            maxCheck = Math.Max(2.2f, (w.CurrentUsageItem.WeaponLength / 100.0f) + 1.4f);
+                            float realLen = w.CurrentUsageItem.GetRealWeaponLength();
+                            float lenM = realLen > 0.05f ? realLen : (w.CurrentUsageItem.WeaponLength / 100.0f);
+                            maxCheck = Math.Max(2.2f, lenM + 1.4f);
                         }
                         if (__instance.Position.AsVec2.DistanceSquared(target.Position.AsVec2) <= maxCheck * maxCheck)
                         {
@@ -1321,6 +1324,202 @@ namespace SolidWallCohesion
         }
     }
 
+    [HarmonyPatch(typeof(Agent), "TryToWieldWeaponInSlot")]
+    internal static class BlockMeleeFlickerDuringHoldFirePatch
+    {
+        [HarmonyPrefix]
+        private static bool Prefix(Agent __instance, EquipmentIndex slotIndex)
+        {
+            try
+            {
+                if (__instance == null || !__instance.IsAIControlled || __instance.IsMainAgent || !__instance.IsHuman || __instance.Formation == null || __instance.Equipment == null)
+                {
+                    return true;
+                }
+                if (!SolidWallCohesionBehavior.ShouldBlockMeleeSwapInHoldFire(__instance.Formation))
+                {
+                    return true;
+                }
+                EquipmentIndex bowSlot = SolidWallCohesionBehavior.FindBowOrCrossbowSlotWithAmmo(__instance);
+                if (bowSlot == EquipmentIndex.None || slotIndex == bowSlot)
+                {
+                    return true;
+                }
+                Agent target = __instance.GetTargetAgent();
+                if (target != null && target.IsActive() && target.IsHuman &&
+                    __instance.Position.AsVec2.DistanceSquared(target.Position.AsVec2) <= 42.25f)
+                {
+                    return true;
+                }
+                return false;
+            }
+            catch
+            {
+                return true;
+            }
+        }
+    }
+
+    internal sealed class UseMeleeVisualOrder : VisualOrder
+    {
+        public UseMeleeVisualOrder()
+            : base("order_toggle_fire_active")
+        {
+        }
+
+        public override TextObject GetName(OrderController orderController)
+        {
+            return new TextObject("{=!}Use Melee", null);
+        }
+
+        public override bool IsTargeted()
+        {
+            return false;
+        }
+
+        public override void ExecuteOrder(OrderController orderController, VisualOrderExecutionParameters executionParameters)
+        {
+            if (orderController == null || orderController.SelectedFormations == null) return;
+            var sel = orderController.SelectedFormations;
+            for (int i = 0; i < sel.Count; i++)
+            {
+                if (sel[i] != null) SolidWallCohesionBehavior.SetFormationUseMelee(sel[i]);
+            }
+            InformationManager.DisplayMessage(new InformationMessage("Use Melee (Hold Fire)"));
+        }
+
+        protected override bool? OnGetFormationHasOrder(Formation formation)
+        {
+            return SolidWallCohesionBehavior.IsFormationUseMelee(formation);
+        }
+    }
+
+    internal sealed class VolleyHoldOrFireVisualOrder : VisualOrder
+    {
+        public VolleyHoldOrFireVisualOrder()
+            : base("order_toggle_fire")
+        {
+        }
+
+        public override TextObject GetName(OrderController orderController)
+        {
+            if (orderController != null && GetActiveState(orderController) == OrderState.Active)
+            {
+                return new TextObject("{=!}FIRE!", null);
+            }
+            return new TextObject("{=!}Hold Fire", null);
+        }
+
+        public override bool IsTargeted()
+        {
+            return false;
+        }
+
+        public override void ExecuteOrder(OrderController orderController, VisualOrderExecutionParameters executionParameters)
+        {
+            if (orderController == null || orderController.SelectedFormations == null || orderController.SelectedFormations.Count == 0) return;
+            var sel = orderController.SelectedFormations;
+            bool allAiming = true;
+            for (int i = 0; i < sel.Count; i++)
+            {
+                if (sel[i] != null && !SolidWallCohesionBehavior.IsFormationHoldFireAim(sel[i]))
+                {
+                    allAiming = false;
+                    break;
+                }
+            }
+
+            if (allAiming)
+            {
+                for (int i = 0; i < sel.Count; i++)
+                {
+                    if (sel[i] != null) SolidWallCohesionBehavior.TriggerSynchronizedVolleyFire(sel[i]);
+                }
+                InformationManager.DisplayMessage(new InformationMessage("VOLLEY FIRE!"));
+            }
+            else
+            {
+                for (int i = 0; i < sel.Count; i++)
+                {
+                    if (sel[i] != null) SolidWallCohesionBehavior.SetFormationHoldFireAim(sel[i]);
+                }
+                InformationManager.DisplayMessage(new InformationMessage("Hold Fire (Bows Drawn)"));
+            }
+        }
+
+        protected override bool? OnGetFormationHasOrder(Formation formation)
+        {
+            return SolidWallCohesionBehavior.IsFormationHoldFireAim(formation);
+        }
+    }
+
+    internal sealed class FireAtWillVisualOrder : VisualOrder
+    {
+        public FireAtWillVisualOrder()
+            : base("order_toggle_fire")
+        {
+        }
+
+        public override TextObject GetName(OrderController orderController)
+        {
+            return new TextObject("{=!}Fire at Will", null);
+        }
+
+        public override bool IsTargeted()
+        {
+            return false;
+        }
+
+        public override void ExecuteOrder(OrderController orderController, VisualOrderExecutionParameters executionParameters)
+        {
+            if (orderController == null || orderController.SelectedFormations == null) return;
+            var sel = orderController.SelectedFormations;
+            for (int i = 0; i < sel.Count; i++)
+            {
+                if (sel[i] != null) SolidWallCohesionBehavior.SetFormationFireAtWill(sel[i]);
+            }
+            InformationManager.DisplayMessage(new InformationMessage("Fire at Will"));
+        }
+
+        protected override bool? OnGetFormationHasOrder(Formation formation)
+        {
+            if (formation == null) return false;
+            return formation.FiringOrder.OrderEnum == FiringOrder.RangedWeaponUsageOrderEnum.FireAtWill &&
+                   !SolidWallCohesionBehavior.IsFormationInVolleyRelease(formation);
+        }
+    }
+
+    internal sealed class FiringModesVisualOrderSet : VisualOrderSet
+    {
+        public FiringModesVisualOrderSet()
+        {
+            AddOrder(new UseMeleeVisualOrder());
+            AddOrder(new VolleyHoldOrFireVisualOrder());
+            AddOrder(new FireAtWillVisualOrder());
+            AddOrder(new ReturnVisualOrder());
+        }
+
+        public override bool IsSoloOrder
+        {
+            get { return false; }
+        }
+
+        public override string StringId
+        {
+            get { return "order_type_firing"; }
+        }
+
+        public override string IconId
+        {
+            get { return "order_toggle_fire"; }
+        }
+
+        public override TextObject GetName(OrderController orderController)
+        {
+            return new TextObject("{=!}Fire Orders", null);
+        }
+    }
+
     [HarmonyPatch(typeof(VisualOrderFactory), "GetOrders")]
     internal static class InjectSkirmishToggleOrderPatch
     {
@@ -1354,7 +1553,7 @@ namespace SolidWallCohesion
                     {
                         continue;
                     }
-                    if (s.StringId == "order_toggle_skirmish")
+                    if (s.StringId == "order_toggle_skirmish" || s.StringId == "order_type_firing")
                     {
                         return;
                     }
@@ -1367,15 +1566,20 @@ namespace SolidWallCohesion
                 MBList<VisualOrderSet> newList = new MBList<VisualOrderSet>();
                 for (int i = 0; i < __result.Count; i++)
                 {
-                    newList.Add(__result[i]);
                     if (i == fireIdx)
                     {
+                        newList.Add(new FiringModesVisualOrderSet());
                         newList.Add(new SkirmishVisualOrderSet());
+                    }
+                    else
+                    {
+                        newList.Add(__result[i]);
                     }
                 }
 
                 if (fireIdx < 0)
                 {
+                    newList.Add(new FiringModesVisualOrderSet());
                     newList.Add(new SkirmishVisualOrderSet());
                 }
 

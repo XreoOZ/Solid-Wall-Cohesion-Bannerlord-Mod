@@ -3,6 +3,7 @@ using Newtonsoft.Json;
 using MCM.Abstractions.Attributes;
 using MCM.Abstractions.Attributes.v2;
 using MCM.Abstractions.Base.Global;
+using MCM.Common;
 
 namespace SolidWallCohesion
 {
@@ -58,8 +59,12 @@ namespace SolidWallCohesion
         private bool _enableSkirmishOrderButton = true;
         private bool _enableAIArcherAutoSkirmish = true;
         private bool _enableInfantryAutoSkirmish = true;
-        private float _skirmishArcherInfantryDist = 100.0f;
-        private float _skirmishArcherCavalryDist = 150.0f;
+        private Dropdown<string> _archerSkirmishDistanceMode = new Dropdown<string>(new string[]
+        {
+            "Close (35m Inf / 60m Cav)",
+            "Medium (65m Inf / 100m Cav)",
+            "Far (100m Inf / 150m Cav)"
+        }, 0);
         private bool _keepBowOnHoldFire = true;
 
         private float _closeCohesionRadius = 3.0f;
@@ -245,8 +250,11 @@ namespace SolidWallCohesion
             EnableSkirmishOrderButton = true;
             EnableAIArcherAutoSkirmish = true;
             EnableInfantryAutoSkirmish = true;
-            SkirmishArcherInfantryDist = 100.0f;
-            SkirmishArcherCavalryDist = 150.0f;
+            if (_archerSkirmishDistanceMode != null)
+            {
+                _archerSkirmishDistanceMode.SelectedIndex = 0;
+                OnPropertyChanged("ArcherSkirmishDistanceMode");
+            }
             KeepBowOnHoldFire = true;
         }
 
@@ -450,23 +458,47 @@ namespace SolidWallCohesion
             set { if (_enableInfantryAutoSkirmish != value) { _enableInfantryAutoSkirmish = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyFloatingInteger("Skirmish Distance: Archers vs Infantry", 35.0f, 160.0f, "0 'm'", HintText = "Distance at which skirmishing archer/crossbow formations shoot-and-scoot away from approaching infantry.", Order = 3, RequireRestart = false)]
+        [SettingPropertyDropdown("Archer Skirmish Distance", HintText = "Controls how close enemies can get before skirmishing archers shoot-and-scoot away. Default: Close (35m vs infantry, 60m vs cavalry).", Order = 3, RequireRestart = false)]
         [SettingPropertyGroup("6. Skirmish & Archer Realism", GroupOrder = 5)]
-        public float SkirmishArcherInfantryDist
+        public Dropdown<string> ArcherSkirmishDistanceMode
         {
-            get { return _skirmishArcherInfantryDist; }
-            set { if (_skirmishArcherInfantryDist != value) { _skirmishArcherInfantryDist = value; OnPropertyChanged(); } }
+            get { return _archerSkirmishDistanceMode; }
+            set { if (_archerSkirmishDistanceMode != value && value != null) { _archerSkirmishDistanceMode = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyFloatingInteger("Skirmish Distance: Archers vs Cavalry", 50.0f, 220.0f, "0 'm'", HintText = "Distance at which skirmishing archer/crossbow formations shoot-and-scoot away from approaching cavalry/horse archers.", Order = 4, RequireRestart = false)]
-        [SettingPropertyGroup("6. Skirmish & Archer Realism", GroupOrder = 5)]
-        public float SkirmishArcherCavalryDist
+        public float GetArcherInfantrySkirmishDist()
         {
-            get { return _skirmishArcherCavalryDist; }
-            set { if (_skirmishArcherCavalryDist != value) { _skirmishArcherCavalryDist = value; OnPropertyChanged(); } }
+            int idx = _archerSkirmishDistanceMode != null ? _archerSkirmishDistanceMode.SelectedIndex : 0;
+            if (idx == 2) return 100.0f;
+            if (idx == 1) return 65.0f;
+            return 35.0f;
         }
 
-        [SettingPropertyBool("Hold Fire: Keep Bows Drawn (No Melee Swap)", HintText = "When Fire at Will is OFF, archers and crossbowmen keep holding their bow/crossbow ready (unless an enemy closes within 6.5m) instead of swapping to melee weapons.", Order = 5, RequireRestart = false)]
+        public float GetArcherCavalrySkirmishDist()
+        {
+            int idx = _archerSkirmishDistanceMode != null ? _archerSkirmishDistanceMode.SelectedIndex : 0;
+            if (idx == 2) return 150.0f;
+            if (idx == 1) return 100.0f;
+            return 60.0f;
+        }
+
+        public float GetArcherPanicEscapeDist()
+        {
+            int idx = _archerSkirmishDistanceMode != null ? _archerSkirmishDistanceMode.SelectedIndex : 0;
+            if (idx == 2) return 26.0f;
+            if (idx == 1) return 22.0f;
+            return 18.0f;
+        }
+
+        public float GetArcherScootEscapeDist()
+        {
+            int idx = _archerSkirmishDistanceMode != null ? _archerSkirmishDistanceMode.SelectedIndex : 0;
+            if (idx == 2) return 22.0f;
+            if (idx == 1) return 18.0f;
+            return 14.0f;
+        }
+
+        [SettingPropertyBool("Hold Fire: Keep Bows Drawn (No Melee Swap)", HintText = "When Fire at Will is OFF, archers and crossbowmen keep holding their bow/crossbow ready (unless an enemy closes within 6.5m) instead of swapping to melee weapons.", Order = 4, RequireRestart = false)]
         [SettingPropertyGroup("6. Skirmish & Archer Realism", GroupOrder = 5)]
         public bool KeepBowOnHoldFire
         {
