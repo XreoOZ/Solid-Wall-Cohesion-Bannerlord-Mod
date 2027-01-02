@@ -40,6 +40,35 @@ namespace SolidWallCohesion
             return formation != null && Roles.ContainsKey(formation);
         }
 
+        internal static bool TryGetDisplayRole(Formation formation, out InfantryFormationRole role)
+        {
+            if (formation != null && Roles.TryGetValue(formation, out role))
+            {
+                return true;
+            }
+
+            if (formation != null)
+            {
+                foreach (KeyValuePair<Formation, Formation> pair in Anchors)
+                {
+                    if (pair.Value == formation)
+                    {
+                        role = InfantryFormationRole.Anchor;
+                        return true;
+                    }
+                }
+            }
+
+            if (formation != null && formation.Team != null && FindAnchor(formation.Team) == formation)
+            {
+                role = InfantryFormationRole.Anchor;
+                return true;
+            }
+
+            role = InfantryFormationRole.Anchor;
+            return false;
+        }
+
         internal static Formation GetAnchor(Formation formation)
         {
             Formation anchor;
@@ -123,8 +152,6 @@ namespace SolidWallCohesion
                 Formation anchor = FindAnchor(team);
                 if (anchor == null)
                 {
-                    InitializedTeams.Add(team);
-                    DelegatedTeams.Remove(team);
                     return;
                 }
 
@@ -140,21 +167,30 @@ namespace SolidWallCohesion
                     return;
                 }
 
-                InitializedTeams.Add(team);
-                DelegatedTeams.Remove(team);
                 List<Agent> eligibleUnits = GetEligibleUnits(anchor);
                 if (eligibleUnits.Count < MinimumAnchorSize)
                 {
+                    InitializedTeams.Add(team);
+                    DelegatedTeams.Remove(team);
                     return;
                 }
 
                 float localPowerRatio = FormationAdvantageSystem.GetRoleAllocationPowerRatio(Mission.Current, anchor);
-                if (localPowerRatio < FormationAdvantageSystem.AdvantageThreshold)
+                float troopCountRatio = FormationAdvantageSystem.GetRoleAllocationTroopCountRatio(Mission.Current, anchor);
+                float allocationRatio = Math.Max(localPowerRatio, troopCountRatio);
+                if (allocationRatio <= 0f)
                 {
                     return;
                 }
 
-                float roleShare = Math.Max(MinimumRoleShare, 1.0f - (1.0f / localPowerRatio));
+                InitializedTeams.Add(team);
+                DelegatedTeams.Remove(team);
+                if (allocationRatio < FormationAdvantageSystem.AdvantageThreshold)
+                {
+                    return;
+                }
+
+                float roleShare = Math.Max(MinimumRoleShare, 1.0f - (1.0f / allocationRatio));
                 int roleUnitCount = Math.Min(eligibleUnits.Count - 1, (int)Math.Round(eligibleUnits.Count * roleShare));
                 if (roleUnitCount <= 0)
                 {
@@ -228,6 +264,7 @@ namespace SolidWallCohesion
                 return;
             }
 
+            InitializeAiTeams(mission);
             List<Team> delegatedTeams;
             lock (Sync)
             {

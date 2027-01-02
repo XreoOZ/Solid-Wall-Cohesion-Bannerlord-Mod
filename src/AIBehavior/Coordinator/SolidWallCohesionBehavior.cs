@@ -784,6 +784,8 @@ namespace SolidWallCohesion
                         _enemyChargingIntoWallCount,
                         EnableAntiChargeWall);
                 }
+
+                InfantryRoleHudFeature.Draw(Mission);
             }
             catch (Exception ex)
             {

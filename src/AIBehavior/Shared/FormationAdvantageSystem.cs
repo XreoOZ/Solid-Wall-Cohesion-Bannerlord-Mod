@@ -80,7 +80,8 @@ namespace SolidWallCohesion
                             if (otherFormation == null ||
                                 otherFormation.CountOfUnits <= 0 ||
                                 otherFormation.QuerySystem == null ||
-                                !otherFormation.QuerySystem.IsInfantryFormation)
+                                (!otherFormation.QuerySystem.IsInfantryFormation &&
+                                 !InfantryRoleFormationFeature.IsRoleFormation(otherFormation)))
                             {
                                 continue;
                             }
@@ -162,7 +163,8 @@ namespace SolidWallCohesion
                 {
                     Formation other = forms[i];
                     if (other == null || other.CountOfUnits <= 0 ||
-                        other.QuerySystem == null || !other.QuerySystem.IsInfantryFormation)
+                        other.QuerySystem == null ||
+                        (!other.QuerySystem.IsInfantryFormation && !InfantryRoleFormationFeature.IsRoleFormation(other)))
                     {
                         continue;
                     }
@@ -206,6 +208,54 @@ namespace SolidWallCohesion
             }
 
             return enemyPower > 0.1f ? friendlyPower / enemyPower : 0f;
+        }
+
+        internal static float GetRoleAllocationTroopCountRatio(Mission mission, Formation formation)
+        {
+            if (mission == null || mission.Teams == null || formation == null || formation.Team == null)
+            {
+                return 0f;
+            }
+
+            float friendlyCount = 0f;
+            float enemyCount = 0f;
+            var teams = mission.Teams;
+            for (int t = 0; t < teams.Count; t++)
+            {
+                Team team = teams[t];
+                if (team == null || !team.IsValid || team.FormationsIncludingEmpty == null)
+                {
+                    continue;
+                }
+
+                bool isAlly = team.Side == formation.Team.Side;
+                if (!isAlly && !formation.Team.IsEnemyOf(team))
+                {
+                    continue;
+                }
+
+                var forms = team.FormationsIncludingEmpty;
+                for (int i = 0; i < forms.Count; i++)
+                {
+                    Formation other = forms[i];
+                    if (other == null || other.CountOfUnits <= 0 || other.QuerySystem == null ||
+                        (!other.QuerySystem.IsInfantryFormation && !InfantryRoleFormationFeature.IsRoleFormation(other)))
+                    {
+                        continue;
+                    }
+
+                    if (isAlly)
+                    {
+                        friendlyCount += other.CountOfUnits;
+                    }
+                    else
+                    {
+                        enemyCount += other.CountOfUnits;
+                    }
+                }
+            }
+
+            return enemyCount > 0f ? friendlyCount / enemyCount : 0f;
         }
 
         internal static bool IsAdvantaged(Formation formation)
