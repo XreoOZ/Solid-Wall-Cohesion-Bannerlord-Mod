@@ -19,7 +19,7 @@ namespace SolidWallCohesion
         }
 
         // =====================================================================
-        public void EnforceMinimumTwoRanks(Mission mission)
+        public void EnforceMinimumTwoRanks(Mission mission, bool allowWidthMatching)
         {
             var teams = mission.Teams;
             if (teams == null)
@@ -46,6 +46,11 @@ namespace SolidWallCohesion
                         form.QuerySystem == null ||
                         !form.QuerySystem.IsInfantryFormation ||
                         (now - FormationState.GetLastFormationMeleeContactTime(form)) <= 5.0f)
+                    {
+                        continue;
+                    }
+
+                    if (allowWidthMatching)
                     {
                         continue;
                     }
@@ -126,14 +131,8 @@ namespace SolidWallCohesion
                         continue;
                     }
 
-                    if (form.CountOfUnits < opposingCount * 0.55f)
-                    {
-                        continue;
-                    }
-
                     float minW = form.MinimumWidth;
-                    float twoRankCap = Math.Max(minW, form.MaximumWidth * 0.48f);
-                    float maxSafeW = Math.Min(twoRankCap, Math.Max(minW, form.MaximumWidth * widthMatchDepthFactor));
+                    float maxSafeW = Math.Min(form.MaximumWidth, Math.Max(minW, form.MaximumWidth * widthMatchDepthFactor));
                     float targetW = opposingInfantryWidth;
                     if (targetW < minW) targetW = minW;
                     else if (targetW > maxSafeW) targetW = maxSafeW;

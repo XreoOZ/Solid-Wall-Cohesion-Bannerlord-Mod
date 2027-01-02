@@ -619,7 +619,7 @@ namespace SolidWallCohesion
                     _widthSyncTimer = 0f;
                     if (isField)
                     {
-                        _formationManagement.EnforceMinimumTwoRanks(Mission);
+                        _formationManagement.EnforceMinimumTwoRanks(Mission, EnableWidthMatching);
                         if (EnableWidthMatching)
                         {
                             _formationManagement.UpdateWidthMatching(Mission, WidthMatchDepthFactor);
@@ -945,7 +945,7 @@ namespace SolidWallCohesion
 
             // Self-correcting Anti-Stalemate for Player Engage:
             // Tracks when OUR soldiers actually LANDED melee hits (NOT when enemy long spears poked us!).
-            // If standing face-to-face for >= 1.2s without landing a hit, press closer down to 0.35m!
+            // If standing face-to-face for >= 1.2s without landing a hit, press closer to 0.35m.
             float effectiveCombatGap = combatGap;
             float holdStart;
             if (_playerEngageHoldStart.TryGetValue(form, out holdStart) && holdStart > 0f && trueFrontGap <= combatGap + 2.0f)
@@ -954,8 +954,7 @@ namespace SolidWallCohesion
                 float drySeconds = now - Math.Max(holdStart, lastAttack);
                 if (drySeconds >= 1.2f)
                 {
-                    float tighten = (drySeconds - 1.0f) * 0.35f;
-                    effectiveCombatGap = Math.Max(0.35f, combatGap - tighten);
+                    effectiveCombatGap = 0.35f;
                 }
             }
 

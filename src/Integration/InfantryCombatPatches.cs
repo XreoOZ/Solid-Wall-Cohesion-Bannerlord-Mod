@@ -195,7 +195,7 @@ namespace SolidWallCohesion
                 reachM = realLen > 0.05f ? realLen : (wielded.CurrentUsageItem.WeaponLength / 100.0f);
             }
 
-            float tightReach = Math.Max(1.35f, Math.Min(2.35f, reachM + 0.35f));
+            float tightReach = Math.Max(1.35f, reachM + 0.35f);
 
             if (arr == ArrangementOrder.ArrangementOrderEnum.ShieldWall ||
                 arr == ArrangementOrder.ArrangementOrderEnum.Square ||

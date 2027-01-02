@@ -83,6 +83,7 @@ namespace SolidWallCohesion
         private static bool EnableAIAutoShieldWall { get { return Cfg == null || Cfg.EnableAIAutoShieldWall; } }
         private static bool EnableInfantryAutoSkirmish { get { return Cfg == null || Cfg.EnableInfantryAutoSkirmish; } }
         private static bool EnableCombatSpacing { get { return Cfg == null || Cfg.EnableCombatSpacing; } }
+        private static bool EnableWidthMatching { get { return Cfg == null || Cfg.EnableWidthMatching; } }
         private static float ShieldWallInfantryTriggerDist { get { return Cfg != null ? Cfg.ShieldWallInfantryTriggerDist : 50.0f; } }
         private static float ShieldWallRangedTriggerDist { get { return Cfg != null ? Cfg.ShieldWallRangedTriggerDist : 140.0f; } }
         private static bool EnableAntiWrapWidthBrace { get { return Cfg == null || Cfg.EnableAntiWrapWidthBrace; } }
@@ -274,7 +275,8 @@ namespace SolidWallCohesion
 
             float maxTwoRankWidth = Math.Max(form.MinimumWidth, form.MaximumWidth * 0.48f);
             LineFormation line = form.Arrangement as LineFormation;
-            bool tooThin = (line != null && line.RankCount < 2) || (form.Width > maxTwoRankWidth + 1.5f);
+            bool tooThin = !EnableWidthMatching &&
+                           ((line != null && line.RankCount < 2) || (form.Width > maxTwoRankWidth + 1.5f));
 
             if (tooThin)
             {
@@ -284,7 +286,7 @@ namespace SolidWallCohesion
             }
 
             // Widen deep narrow cubes/blobs (> 4 ranks) into a proper 3-4 rank Shield Wall!
-            if (line != null && line.RankCount > 4 && form.CountOfUnits >= 30)
+            if (!EnableWidthMatching && line != null && line.RankCount > 4 && form.CountOfUnits >= 30)
             {
                 float desiredLineWidth = Clamp(form.MaximumWidth * 0.30f, form.MinimumWidth, maxTwoRankWidth);
                 if (desiredLineWidth > form.Width + 2.5f)
@@ -309,7 +311,9 @@ namespace SolidWallCohesion
                     float distSq = form.CachedAveragePosition.DistanceSquared(enemy.CachedAveragePosition);
                     if (distSq <= 45.0f * 45.0f)
                     {
-                        float desiredWidth = Clamp(enemy.Width * 0.95f, form.MinimumWidth, maxTwoRankWidth);
+                        float maxAllowedWidth = EnableWidthMatching ? form.MaximumWidth : maxTwoRankWidth;
+                        float braceWidthFactor = EnableWidthMatching ? 1.0f : 0.95f;
+                        float desiredWidth = Clamp(enemy.Width * braceWidthFactor, form.MinimumWidth, maxAllowedWidth);
                         if (desiredWidth > form.Width + 3.0f)
                         {
                             form.SetFormOrder(FormOrder.FormOrderCustom(desiredWidth), true);
@@ -758,6 +762,14 @@ namespace SolidWallCohesion
                 }
             }
 
+            Vec2 wallRight = wallFacing.RightVec();
+            if (wallRight.LengthSquared > 0.001f)
+            {
+                wallRight.Normalize();
+            }
+            float lateralOffset = Vec2.DotProduct(enemyCenter - myCenter, wallRight);
+            bool centerAligned = Math.Abs(lateralOffset) <= 1.2f;
+
             // Detect if the opposing formation is genuinely backing away (e.g. FallBack baiting or kiting)
             float enemyAwaySpeed = Vec2.DotProduct(target.CachedCurrentVelocity, wallFacing);
             float allyAdvantageRatio = FormationState.GetFormationPowerAdvantageRatio(Formation);
@@ -799,8 +811,7 @@ namespace SolidWallCohesion
                 float stalemateDelay = allyAdvantageRatio >= 1.0f ? 0.35f : 1.2f;
                 if (drySeconds >= stalemateDelay)
                 {
-                    float tighten = (drySeconds - stalemateDelay + 1.0f) * 0.35f;
-                    effectiveCombatGap = Math.Max(0.35f, combatGap - tighten);
+                    effectiveCombatGap = 0.35f;
                 }
             }
 
@@ -808,7 +819,7 @@ namespace SolidWallCohesion
             //  - Stand your ground (NEVER give in / backpedal) while trueFrontGap <= effectiveCombatGap + 0.15m (and enemy isn't retreating)
             //  - Advance forward cleanly whenever space opens up, enemy backs away, or anti-stalemate closes the gap
             float pushThreshold = effectiveCombatGap + Math.Max(0.15f, brakeMargin);
-            if (!enemyBackingUp && trueFrontGap <= pushThreshold)
+            if (!enemyBackingUp && trueFrontGap <= pushThreshold && centerAligned)
             {
                 bool justEnteredHold = _engageHoldStartTime < 0f;
                 if (justEnteredHold)
@@ -826,20 +837,6 @@ namespace SolidWallCohesion
                     if ((justEnteredHold && committedAhead > 0.35f) || committedAhead > 2.2f)
                     {
                         _lastCommittedMovePos = MakeSafeWorldPosition(Mission.Current.Scene, myCenter, Formation);
-                    }
-                    else
-                    {
-                        // Allow lateral tracking ONLY if enemy wall shifted significantly sideways (> 3.5m) without stepping backward
-                        Vec2 wallRight = wallFacing.RightVec();
-                        wallRight.Normalize();
-                        float lateralDiff = Vec2.DotProduct(enemyCenter - myCenter, wallRight);
-                        float maxLat = Math.Max(2.5f, Math.Abs(target.Width - Formation.Width) * 0.40f + 2.0f);
-                        if (Math.Abs(lateralDiff) > maxLat + 2.0f)
-                        {
-                            float stepLat = lateralDiff > 0f ? (lateralDiff - maxLat) : (lateralDiff + maxLat);
-                            Vec2 lateralTarget = myCenter + wallRight * stepLat;
-                            _lastCommittedMovePos = MakeSafeWorldPosition(Mission.Current.Scene, lateralTarget, Formation);
-                        }
                     }
                 }
                 CurrentOrder = MovementOrder.MovementOrderMove(_lastCommittedMovePos);
@@ -865,11 +862,16 @@ namespace SolidWallCohesion
             {
                 advanceStep = Math.Min(1.2f, advanceStep);
             }
-            Vec2 finalEngage2D = myCenter + wallFacing * advanceStep;
-            bool isStalematePush = effectiveCombatGap < combatGap - 0.05f;
-            if (isStalematePush || enemyBackingUp)
+            float lateralStep = Clamp(lateralOffset, -1.2f, 1.2f);
+            if (!centerAligned && trueFrontGap <= pushThreshold)
             {
-                // Bypass 1.2m deadband so anti-stalemate / pursuit immediately closes until blades connect!
+                advanceStep = 0f;
+            }
+            Vec2 finalEngage2D = myCenter + wallFacing * advanceStep + wallRight * lateralStep;
+            bool isStalematePush = effectiveCombatGap < combatGap - 0.05f;
+            if (isStalematePush || enemyBackingUp || !centerAligned)
+            {
+                // Bypass the deadband so anti-stalemate, pursuit, and lateral line alignment respond immediately.
                 _lastCommittedMovePos = MakeSafeWorldPosition(Mission.Current.Scene, finalEngage2D, Formation);
                 CurrentOrder = MovementOrder.MovementOrderMove(_lastCommittedMovePos);
                 CurrentFacingOrder = FacingOrder.FacingOrderLookAtDirection(wallFacing);

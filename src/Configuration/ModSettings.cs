@@ -76,7 +76,7 @@ namespace SolidWallCohesion
         private int _globalRoutMaxAllies = 15;
         private int _globalRoutRatio = 3;
 
-        private float _widthMatchDepthFactor = 0.40f;
+        private float _widthMatchDepthFactor = 1.0f;
         private float _shieldWallInfantryTriggerDist = 50.0f;
         private float _shieldWallRangedTriggerDist = 140.0f;
 
@@ -96,7 +96,7 @@ namespace SolidWallCohesion
             set { if (_enableRegroupPullBack != value) { _enableRegroupPullBack = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyBool("Match Enemy Infantry Width", HintText = "ON: AI line formations adjust width toward the largest enemy infantry line, within a two-rank safety cap. OFF: leaves width matching to native AI.", Order = 1, RequireRestart = false)]
+        [SettingPropertyBool("Match Enemy Infantry Width", HintText = "ON: AI infantry line width tracks the largest opposing infantry line when possible. OFF: leaves width to native AI; this also restores the minimum-two-ranks rule.", Order = 1, RequireRestart = false)]
         [SettingPropertyGroup("2. Infantry AI", GroupOrder = 1)]
         public bool EnableWidthMatching
         {
@@ -128,7 +128,7 @@ namespace SolidWallCohesion
             set { if (_keepSplitRegimentsOnDelegate != value) { _keepSplitRegimentsOnDelegate = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyBool("Weapon-Reach Spacing", HintText = "ON: infantry formations keep advancing to their calculated melee strike distance; if they stall without landing hits, the anti-stalemate logic closes the gap further. Applies to AI and player-directed infantry. OFF: disables this custom spacing.", Order = 4, RequireRestart = false)]
+        [SettingPropertyBool("Weapon-Reach Spacing", HintText = "ON: infantry formations advance to calculated melee reach. If no melee hit lands after reaching it, they press closer to about 0.35 m after a short delay. Retreat, skirmish, archer-screen, and anti-bait behavior still take priority. Applies to AI and player-directed infantry. OFF: disables this custom spacing.", Order = 4, RequireRestart = false)]
         [SettingPropertyGroup("2. Infantry AI", GroupOrder = 1)]
         public bool EnableCombatSpacing
         {
@@ -316,7 +316,7 @@ namespace SolidWallCohesion
             set { if (_globalRoutRatio != value) { _globalRoutRatio = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyFloatingInteger("Maximum Infantry Line Width", 0.25f, 0.85f, "0.00", HintText = "Caps how wide an AI infantry line may become while matching the largest enemy infantry line. Higher values allow a wider match; the two-rank safety cap still applies. Used only when Match Enemy Infantry Width is on.", Order = 0, RequireRestart = false)]
+        [SettingPropertyFloatingInteger("Maximum Infantry Line Width", 0.25f, 1.0f, "0.00", HintText = "Maximum fraction of an AI formation's available width used to match the largest opposing infantry line. 1.00 allows a full-width match when the formation has enough space. Used only when Match Enemy Infantry Width is on.", Order = 0, RequireRestart = false)]
         [SettingPropertyGroup("5. Formations & Defense", GroupOrder = 4)]
         public float WidthMatchDepthFactor
         {
