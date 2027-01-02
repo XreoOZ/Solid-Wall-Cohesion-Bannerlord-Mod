@@ -369,6 +369,12 @@ namespace SolidWallCohesion
                     return;
                 }
 
+                if (IsAnchorInShieldWall(attacker.Formation) &&
+                    IsAnchorInShieldWall(victim.Formation))
+                {
+                    return;
+                }
+
                 byte atkStatus = FormationState.GetAgentWallStatus(attacker.Index);
                 byte vicStatus = FormationState.GetAgentWallStatus(victim.Index);
 
@@ -509,6 +515,15 @@ namespace SolidWallCohesion
             catch
             {
             }
+        }
+
+        private static bool IsAnchorInShieldWall(Formation formation)
+        {
+            InfantryFormationRole role;
+            return formation != null &&
+                   InfantryRoleFormationFeature.TryGetDisplayRole(formation, out role) &&
+                   role == InfantryFormationRole.Anchor &&
+                   formation.ArrangementOrder.OrderEnum == ArrangementOrder.ArrangementOrderEnum.ShieldWall;
         }
 
         private static float GetTroopDisciplineFactor(Agent wallAgent)

@@ -54,8 +54,6 @@ namespace SolidWallCohesion
 
         private static float FrontlineRadius { get { return Cfg != null ? Cfg.FrontlineRadius : 12.0f; } }
         private static int FrontlineOutnumberRatio { get { return Cfg != null ? Cfg.FrontlineOutnumberRatio : 2; } }
-        private static int FrontlineMinEnemies { get { return Cfg != null ? Cfg.FrontlineMinEnemies : 12; } }
-        private static int GlobalRoutMaxAllies { get { return Cfg != null ? Cfg.GlobalRoutMaxAllies : 15; } }
         private static int GlobalRoutRatio { get { return Cfg != null ? Cfg.GlobalRoutRatio : 3; } }
         private static float WidthMatchDepthFactor { get { return Cfg != null ? Cfg.WidthMatchDepthFactor : 0.40f; } }
 
@@ -185,7 +183,7 @@ namespace SolidWallCohesion
         {
             base.OnDeploymentFinished();
             TrySubscribeOrderController();
-            InfantryRoleFormationFeature.InitializeAiTeams(Mission);
+            InfantryRoleFormationFeature.InitializeTeams(Mission);
             InfantryRoleFormationFeature.Update(Mission);
             EnsureAllFormationsHaveSolidWallBehavior();
             CombatSpacingFeature.Refresh(Mission, PreferLongestWeaponReach);
@@ -293,7 +291,9 @@ namespace SolidWallCohesion
                         continue;
                     }
 
-                    if (orderType == OrderType.AIControlOn)
+                    if (orderType == OrderType.AIControlOn &&
+                        (InfantryRoleFormationFeature.IsRoleFormation(form) ||
+                         (form.QuerySystem != null && form.QuerySystem.IsInfantryFormation)))
                     {
                         InfantryRoleFormationFeature.InitializeDelegatedTeam(form.Team);
                         EnsureAllFormationsHaveSolidWallBehavior();
@@ -310,6 +310,17 @@ namespace SolidWallCohesion
                         _playerEngagingFormations.Add(form);
                         _playerClashAnchored.Remove(form);
                         _playerEngageLastPos.Remove(form);
+                        if (EnableInfantryAutoSkirmish &&
+                            form.Team != null &&
+                            form.Team.IsPlayerTeam &&
+                            InfantryRoleFormationFeature.HasRoleFormations(form.Team) &&
+                            !InfantryRoleFormationFeature.IsRoleFormation(form) &&
+                            form.QuerySystem != null &&
+                            form.QuerySystem.IsInfantryFormation &&
+                            BehaviorSolidWallInfantry.HasThrownAmmoForSkirmishStart(form))
+                        {
+                            SetFormationSkirmishing(form, true);
+                        }
                         // Apply IMMEDIATELY on the exact same frame (0ms delay) so spamming Engage
                         // never lets Vanilla Advance creep forward into kissing range!
                         ApplySinglePlayerEngageWall(form);
@@ -336,6 +347,7 @@ namespace SolidWallCohesion
 
                     if (orderType == OrderType.Charge ||
                         orderType == OrderType.ChargeWithTarget ||
+                        orderType == OrderType.FallBack ||
                         orderType == OrderType.Retreat)
                     {
                         SetFormationSkirmishing(form, false);
@@ -350,7 +362,10 @@ namespace SolidWallCohesion
                         byte ignoredManual;
                         UserManuallyDisabledSkirmish.TryRemove(form, out ignoredManual);
                         if ((EnableAIArcherAutoSkirmish && form.QuerySystem.IsRangedFormation && SkirmishAndHoldFireFeature.FormationHasRangedAmmo(form)) ||
-                            (EnableInfantryAutoSkirmish && form.QuerySystem.IsInfantryFormation && BehaviorSolidWallInfantry.HasThrownAmmoForSkirmishStart(form)))
+                            (EnableInfantryAutoSkirmish &&
+                             !InfantryRoleFormationFeature.IsProtectedDelegatedTeam(form.Team) &&
+                             form.QuerySystem.IsInfantryFormation &&
+                             BehaviorSolidWallInfantry.HasThrownAmmoForSkirmishStart(form)))
                         {
                             SetFormationSkirmishing(form, true);
                         }
@@ -364,6 +379,12 @@ namespace SolidWallCohesion
                     if (orderType == OrderType.FallBack)
                     {
                         // Keep shields pointed directly at the enemy while falling back
+                        if (form.QuerySystem != null &&
+                            form.QuerySystem.IsInfantryFormation &&
+                            form.ArrangementOrder.OrderEnum != ArrangementOrder.ArrangementOrderEnum.ShieldWall)
+                        {
+                            form.SetArrangementOrder(ArrangementOrder.ArrangementOrderShieldWall);
+                        }
                         form.SetFacingOrder(FacingOrder.FacingOrderLookAtEnemy);
                     }
                 }
@@ -611,11 +632,9 @@ namespace SolidWallCohesion
                             _nearbyBuffer,
                             _formationAnchors,
                             FrontlineRadius,
-                            FrontlineMinEnemies,
                             FrontlineOutnumberRatio,
                             WaveringMoraleFloor,
                             OverwhelmMoraleShock,
-                            GlobalRoutMaxAllies,
                             GlobalRoutRatio);
                     }
                 }
@@ -626,7 +645,7 @@ namespace SolidWallCohesion
                     _widthSyncTimer = 0f;
                     if (isField)
                     {
-                        _formationManagement.EnforceMinimumTwoRanks(Mission);
+                        _formationManagement.EnforceMinimumThreeRanks(Mission);
                         if (EnableWidthMatching)
                         {
                             _formationManagement.UpdateWidthMatching(Mission, WidthMatchDepthFactor);
@@ -954,11 +973,24 @@ namespace SolidWallCohesion
             float brakeMargin = enemyBackingUp ? 0f : Math.Max(0f, Math.Min(0.45f, closingSpeed * 0.16f));
 
             // Self-correcting Anti-Stalemate for Player Engage:
-            // Tracks when OUR soldiers actually LANDED melee hits (NOT when enemy long spears poked us!).
-            // If standing face-to-face for >= 1.2s without landing a hit, press closer to 0.35m.
+            // Start the no-hit timer as soon as the front lines enter the engagement band;
+            // otherwise the hold condition can prevent the timer from ever starting.
+            bool insideEngagementBand = trueFrontGap <= combatGap + 2.0f;
+            if (insideEngagementBand)
+            {
+                if (!_playerEngageHoldStart.ContainsKey(form))
+                {
+                    _playerEngageHoldStart[form] = now;
+                }
+            }
+            else
+            {
+                _playerEngageHoldStart.Remove(form);
+            }
+
             float effectiveCombatGap = combatGap;
             float holdStart;
-            if (_playerEngageHoldStart.TryGetValue(form, out holdStart) && holdStart > 0f && trueFrontGap <= combatGap + 2.0f)
+            if (_playerEngageHoldStart.TryGetValue(form, out holdStart) && insideEngagementBand)
             {
                 float lastAttack = GetLastFormationMeleeAttackTime(form);
                 float drySeconds = now - Math.Max(holdStart, lastAttack);
@@ -973,19 +1005,13 @@ namespace SolidWallCohesion
             // Hold ONLY when enemy is NOT backing away AND we are already inside melee strike reach
             if (!enemyBackingUp && trueFrontGap <= pushThreshold)
             {
-                bool justEnteredHold = !_playerEngageHoldStart.ContainsKey(form);
-                if (justEnteredHold)
-                {
-                    _playerEngageHoldStart[form] = now;
-                }
-
                 WorldPosition curLast;
                 bool hadLast = _playerEngageLastPos.TryGetValue(form, out curLast);
                 bool needPlant = !hadLast || !curLast.IsValid;
                 if (!needPlant)
                 {
                     float committedAhead = Vec2.DotProduct(curLast.AsVec2 - myCenter, wallFacing);
-                    if ((justEnteredHold && committedAhead > 0.35f) || committedAhead > 2.2f)
+                    if (committedAhead > 0.35f)
                     {
                         needPlant = true;
                     }
@@ -1033,11 +1059,6 @@ namespace SolidWallCohesion
             }
 
             Vec2 engageCenter = myCenter + wallFacing * advanceStep;
-
-            if (!isStalematePush && !enemyBackingUp)
-            {
-                _playerEngageHoldStart.Remove(form);
-            }
 
             WorldPosition lastWp;
             bool hasLast = _playerEngageLastPos.TryGetValue(form, out lastWp);

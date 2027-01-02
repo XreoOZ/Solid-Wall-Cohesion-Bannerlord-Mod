@@ -40,6 +40,19 @@ namespace SolidWallCohesion
                 for (int i = 0; i < forms.Count; i++)
                 {
                     Formation f = forms[i];
+                    if (f != null &&
+                        f.QuerySystem != null &&
+                        f.QuerySystem.IsInfantryFormation &&
+                        (InfantryRoleFormationFeature.HasRoleFormations(team) ||
+                         InfantryRoleFormationFeature.IsProtectedDelegatedTeam(team)))
+                    {
+                        if (IsFormationSkirmishing(f))
+                        {
+                            SetFormationSkirmishing(f, false);
+                        }
+                        continue;
+                    }
+
                     if (f == null ||
                         f.CountOfUnits < 5 ||
                         f.QuerySystem == null ||
@@ -119,6 +132,13 @@ namespace SolidWallCohesion
                     continue;
                 }
 
+                if (f.QuerySystem != null &&
+                    f.QuerySystem.IsInfantryFormation &&
+                    InfantryRoleFormationFeature.HasRoleFormations(f.Team))
+                {
+                    continue;
+                }
+
                 if (SkirmishStartedWithAmmo.ContainsKey(f))
                 {
                     bool isArcher = f.QuerySystem != null &&
@@ -158,6 +178,9 @@ namespace SolidWallCohesion
                             !f.IsAIControlled ||
                             f.CountOfUnits < 5 ||
                             f.QuerySystem == null ||
+                            (f.QuerySystem.IsInfantryFormation &&
+                             (InfantryRoleFormationFeature.HasRoleFormations(team) ||
+                              InfantryRoleFormationFeature.IsProtectedDelegatedTeam(team))) ||
                             InfantryRoleFormationFeature.IsRoleFormation(f) ||
                             IsFormationSkirmishing(f) ||
                             UserManuallyDisabledSkirmish.ContainsKey(f))

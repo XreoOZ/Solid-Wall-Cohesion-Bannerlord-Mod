@@ -21,6 +21,25 @@ namespace SolidWallCohesion
                 : MovementOrder.MovementOrderEnum.Invalid;
         }
 
+        internal static MovementOrder.MovementOrderEnum GetEffectiveMovementOrderEnum(Formation formation)
+        {
+            if (formation == null)
+            {
+                return MovementOrder.MovementOrderEnum.Invalid;
+            }
+
+            if (AIInfantryBehaviorGuard.ShouldUseSolidWallBehavior(formation) && formation.AI != null)
+            {
+                BehaviorSolidWallInfantry behavior = formation.AI.GetBehavior<BehaviorSolidWallInfantry>();
+                if (behavior != null)
+                {
+                    return behavior.GetCurrentBehaviorOrderEnum();
+                }
+            }
+
+            return GetMovementOrderEnum(formation);
+        }
+
         internal static bool IsLooseOrScatter(Formation formation)
         {
             if (formation == null)

@@ -16,7 +16,10 @@ namespace SolidWallCohesion
             Imgui.BeginMainThreadScope();
             try
             {
-                Imgui.Begin("Infantry Regiment Status");
+                // A fresh ImGui ID lets the wider status rows auto-fit instead of reusing the old narrow window.
+                Imgui.Begin("Infantry Regiment Status###InfantryRoleStatusWideV2");
+                Imgui.Text("TEAM | ROLE | TROOPS | CURRENT ACTION | MOVEMENT ORDER | FIRING ORDER");
+                Imgui.Separator();
                 for (int t = 0; t < mission.Teams.Count; t++)
                 {
                     Team team = mission.Teams[t];
@@ -41,18 +44,20 @@ namespace SolidWallCohesion
                         InfantryFormationRole role;
                         string roleName = InfantryRoleFormationFeature.TryGetDisplayRole(formation, out role)
                             ? GetRoleName(role)
-                            : "Infantry";
+                            : "Frontliner";
                         BehaviorSolidWallInfantry behavior = formation.AI != null
                             ? formation.AI.GetBehavior<BehaviorSolidWallInfantry>()
                             : null;
                         string action = behavior != null
                             ? behavior.GetDiagnosticStatus()
-                            : string.Format("{0} / {1}",
-                                FormationFeatureHelpers.GetMovementOrderEnum(formation),
-                                formation.FiringOrder.OrderEnum);
+                            : "Native order";
+                        string movementOrder = behavior != null
+                            ? behavior.GetDiagnosticMovementOrder()
+                            : FormationFeatureHelpers.GetMovementOrderEnum(formation).ToString();
 
-                        Imgui.Text(string.Format("{0} | {1} | {2} | {3}",
-                            side, roleName, formation.CountOfUnits, action));
+                        Imgui.Text(string.Format("{0} T{1} | {2} | {3} | {4} | {5} | {6}",
+                            side, team.TeamIndex, roleName, formation.CountOfUnits,
+                            action, movementOrder, formation.FiringOrder.OrderEnum));
                     }
                 }
                 Imgui.End();
@@ -67,8 +72,6 @@ namespace SolidWallCohesion
         {
             switch (role)
             {
-                case InfantryFormationRole.Skirmisher:
-                    return "Skirmisher";
                 case InfantryFormationRole.Flanker:
                     return "Flanker";
                 default:

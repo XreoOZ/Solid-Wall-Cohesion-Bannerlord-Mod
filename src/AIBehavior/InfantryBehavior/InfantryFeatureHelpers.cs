@@ -64,7 +64,6 @@ namespace SolidWallCohesion
             }
 
             bool hasShield = false;
-            bool hasPolearm = false;
             for (int slot = (int)EquipmentIndex.Weapon0; slot <= (int)EquipmentIndex.Weapon3; slot++)
             {
                 MissionWeapon weapon = agent.Equipment[(EquipmentIndex)slot];
@@ -76,27 +75,10 @@ namespace SolidWallCohesion
                     (weapon.CurrentUsageItem != null && weapon.CurrentUsageItem.IsShield))
                 {
                     hasShield = true;
-                    continue;
-                }
-                if (!IsRangedThrowableOrBannerItem(weapon.Item) &&
-                    weapon.CurrentUsageItem != null &&
-                    weapon.CurrentUsageItem.IsMeleeWeapon &&
-                    !weapon.CurrentUsageItem.IsRangedWeapon &&
-                    weapon.CurrentUsageItem.WeaponLength > 0)
-                {
-                    float realLength = weapon.CurrentUsageItem.GetRealWeaponLength();
-                    if (realLength <= 0.05f) realLength = weapon.CurrentUsageItem.WeaponLength / 100.0f;
-                    if (weapon.CurrentUsageItem.IsPolearm || realLength >= 1.50f)
-                    {
-                        hasPolearm = true;
-                    }
                 }
             }
 
-            if (hasShield && hasPolearm) return 3;
-            if (hasShield) return 2;
-            if (hasPolearm) return 1;
-            return 0;
+            return hasShield ? 1 : 0;
         }
     }
 }

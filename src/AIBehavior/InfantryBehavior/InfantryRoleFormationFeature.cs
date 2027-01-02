@@ -9,23 +9,24 @@ namespace SolidWallCohesion
     internal enum InfantryFormationRole
     {
         Anchor,
-        Skirmisher,
         Flanker
     }
 
     internal static class InfantryRoleFormationFeature
     {
-        private const int MinimumAnchorSize = 25;
         private const int MaximumFlankerFormations = 2;
-        private const float MinimumRoleShare = 0.20f;
 
         private static readonly ConcurrentDictionary<Formation, InfantryFormationRole> Roles =
             new ConcurrentDictionary<Formation, InfantryFormationRole>();
         private static readonly ConcurrentDictionary<Formation, Formation> Anchors =
             new ConcurrentDictionary<Formation, Formation>();
+        private static readonly ConcurrentDictionary<BattleSideEnum, Formation> EnemySideAnchors =
+            new ConcurrentDictionary<BattleSideEnum, Formation>();
         private static readonly HashSet<Team> InitializedTeams = new HashSet<Team>();
         private static readonly HashSet<Team> DelegatedTeams = new HashSet<Team>();
+        private static readonly HashSet<Team> ProtectedDelegatedTeams = new HashSet<Team>();
         private static readonly object Sync = new object();
+        private static bool _allowInternalRoleTransfers;
 
         internal static InfantryFormationRole GetRole(Formation formation)
         {
@@ -38,6 +39,43 @@ namespace SolidWallCohesion
         internal static bool IsRoleFormation(Formation formation)
         {
             return formation != null && Roles.ContainsKey(formation);
+        }
+
+        internal static bool HasRoleFormations(Team team)
+        {
+            if (team == null || team.FormationsIncludingEmpty == null)
+            {
+                return false;
+            }
+
+            var formations = team.FormationsIncludingEmpty;
+            for (int i = 0; i < formations.Count; i++)
+            {
+                if (formations[i] != null && Roles.ContainsKey(formations[i]))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        internal static bool IsProtectedDelegatedTeam(Team team)
+        {
+            if (team == null)
+            {
+                return false;
+            }
+
+            lock (Sync)
+            {
+                return ProtectedDelegatedTeams.Contains(team) || DelegatedTeams.Contains(team);
+            }
+        }
+
+        internal static bool IsInternalRoleTransfer
+        {
+            get { return _allowInternalRoleTransfers; }
         }
 
         internal static bool TryGetDisplayRole(Formation formation, out InfantryFormationRole role)
@@ -56,6 +94,22 @@ namespace SolidWallCohesion
                         role = InfantryFormationRole.Anchor;
                         return true;
                     }
+                }
+            }
+
+            Formation sideAnchor;
+            if (formation != null && formation.Team != null &&
+                EnemySideAnchors.TryGetValue(formation.Team.Side, out sideAnchor))
+            {
+                if (sideAnchor == formation)
+                {
+                    role = InfantryFormationRole.Anchor;
+                    return true;
+                }
+                if (IsEnemySideAI(formation.Team))
+                {
+                    role = InfantryFormationRole.Anchor;
+                    return false;
                 }
             }
 
@@ -82,13 +136,30 @@ namespace SolidWallCohesion
                 return 1;
             }
 
-            if (GetRole(formation) == InfantryFormationRole.Skirmisher)
-            {
-                return formation.Team != null && formation.Team.TeamIndex % 2 == 0 ? -1 : 1;
-            }
-
             List<Formation> flankers = new List<Formation>();
-            if (formation.Team != null && formation.Team.FormationsIncludingEmpty != null)
+            Mission mission = Mission.Current;
+            if (mission != null && mission.Teams != null && formation.Team != null)
+            {
+                for (int t = 0; t < mission.Teams.Count; t++)
+                {
+                    Team team = mission.Teams[t];
+                    if (team == null || !team.IsValid || team.Side != formation.Team.Side ||
+                        team.FormationsIncludingEmpty == null)
+                    {
+                        continue;
+                    }
+
+                    var forms = team.FormationsIncludingEmpty;
+                    for (int i = 0; i < forms.Count; i++)
+                    {
+                        if (forms[i] != null && GetRole(forms[i]) == InfantryFormationRole.Flanker)
+                        {
+                            flankers.Add(forms[i]);
+                        }
+                    }
+                }
+            }
+            else if (formation.Team != null && formation.Team.FormationsIncludingEmpty != null)
             {
                 var forms = formation.Team.FormationsIncludingEmpty;
                 for (int i = 0; i < forms.Count; i++)
@@ -102,24 +173,28 @@ namespace SolidWallCohesion
 
             flankers.Sort(delegate(Formation left, Formation right)
             {
-                return ((int)left.FormationIndex).CompareTo((int)right.FormationIndex);
+                int teamOrder = left.Team.TeamIndex.CompareTo(right.Team.TeamIndex);
+                return teamOrder != 0
+                    ? teamOrder
+                    : ((int)left.FormationIndex).CompareTo((int)right.FormationIndex);
             });
             int index = flankers.IndexOf(formation);
             return index <= 0 ? -1 : 1;
         }
 
-        internal static void InitializeAiTeams(Mission mission)
+        internal static void InitializeTeams(Mission mission)
         {
-            if (mission == null || !mission.IsFieldBattle || mission.Teams == null)
+            if (mission == null || !mission.IsFieldBattle || !mission.IsDeploymentFinished || mission.Teams == null)
             {
                 return;
             }
 
+            InitializeEnemySideAnchors(mission);
             var teams = mission.Teams;
             for (int i = 0; i < teams.Count; i++)
             {
                 Team team = teams[i];
-                if (team != null && team.IsValid && !team.IsPlayerTeam)
+                if (team != null && team.IsValid)
                 {
                     TryInitializeTeam(team);
                 }
@@ -128,7 +203,8 @@ namespace SolidWallCohesion
 
         internal static void InitializeDelegatedTeam(Team team)
         {
-            if (team == null || !team.IsValid || Mission.Current == null || !Mission.Current.IsFieldBattle)
+            if (team == null || !team.IsValid || Mission.Current == null ||
+                !Mission.Current.IsFieldBattle || !Mission.Current.IsDeploymentFinished)
             {
                 return;
             }
@@ -136,6 +212,10 @@ namespace SolidWallCohesion
             lock (Sync)
             {
                 DelegatedTeams.Add(team);
+                if (team.IsPlayerTeam)
+                {
+                    ProtectedDelegatedTeams.Add(team);
+                }
             }
             TryInitializeTeam(team);
         }
@@ -146,21 +226,26 @@ namespace SolidWallCohesion
             {
                 if (InitializedTeams.Contains(team))
                 {
+                    DelegatedTeams.Remove(team);
                     return;
                 }
 
-                Formation anchor = FindAnchor(team);
+                Formation anchor = FindLargestInfantry(team);
                 if (anchor == null)
                 {
                     return;
                 }
 
-                if (!anchor.IsAIControlled)
+                Formation sideAnchor;
+                if (IsEnemySideAI(team) && EnemySideAnchors.TryGetValue(team.Side, out sideAnchor) &&
+                    sideAnchor.Team != team)
                 {
+                    InitializedTeams.Add(team);
+                    DelegatedTeams.Remove(team);
                     return;
                 }
 
-                if (anchor.CountOfUnits < MinimumAnchorSize)
+                if (anchor.CountOfUnits == 0)
                 {
                     InitializedTeams.Add(team);
                     DelegatedTeams.Remove(team);
@@ -168,82 +253,30 @@ namespace SolidWallCohesion
                 }
 
                 List<Agent> eligibleUnits = GetEligibleUnits(anchor);
-                if (eligibleUnits.Count < MinimumAnchorSize)
+                if (eligibleUnits.Count == 0)
                 {
                     InitializedTeams.Add(team);
                     DelegatedTeams.Remove(team);
                     return;
                 }
 
-                float localPowerRatio = FormationAdvantageSystem.GetRoleAllocationPowerRatio(Mission.Current, anchor);
-                float troopCountRatio = FormationAdvantageSystem.GetRoleAllocationTroopCountRatio(Mission.Current, anchor);
-                float allocationRatio = Math.Max(localPowerRatio, troopCountRatio);
-                if (allocationRatio <= 0f)
-                {
-                    return;
-                }
-
                 InitializedTeams.Add(team);
                 DelegatedTeams.Remove(team);
-                if (allocationRatio < FormationAdvantageSystem.AdvantageThreshold)
-                {
-                    return;
-                }
-
-                float roleShare = Math.Max(MinimumRoleShare, 1.0f - (1.0f / allocationRatio));
-                int roleUnitCount = Math.Min(eligibleUnits.Count - 1, (int)Math.Round(eligibleUnits.Count * roleShare));
+                int roleUnitCount = Math.Min(
+                    eligibleUnits.Count - 1,
+                    Math.Max(MaximumFlankerFormations, (int)Math.Ceiling(eligibleUnits.Count * 0.10f)));
                 if (roleUnitCount <= 0)
                 {
                     return;
                 }
 
-                Formation skirmisher = GetEmptySlot(team, FormationClass.Skirmisher);
                 List<Formation> flankers = GetEmptyFlankerSlots(team);
-                int skirmisherBudget = roleUnitCount / 2;
-                int flankerBudget = roleUnitCount - skirmisherBudget;
-
-                List<Agent> throwableUnits = new List<Agent>();
-                for (int i = 0; i < eligibleUnits.Count; i++)
+                int availableFlankerCount = Math.Max(0, MaximumFlankerFormations - GetFlankerCount(team));
+                if (flankers.Count > availableFlankerCount)
                 {
-                    Agent agent = eligibleUnits[i];
-                    if (BehaviorSolidWallInfantry.CountUnitThrownAmmo(agent) > 0)
-                    {
-                        throwableUnits.Add(agent);
-                    }
+                    flankers.RemoveRange(availableFlankerCount, flankers.Count - availableFlankerCount);
                 }
-
-                if (skirmisher == null || throwableUnits.Count == 0)
-                {
-                    flankerBudget = roleUnitCount;
-                    skirmisherBudget = 0;
-                }
-                else
-                {
-                    skirmisherBudget = Math.Min(skirmisherBudget, throwableUnits.Count);
-                    flankerBudget = roleUnitCount - skirmisherBudget;
-                }
-
-                if (flankers.Count == 0)
-                {
-                    if (skirmisher != null && throwableUnits.Count > 0)
-                    {
-                        skirmisherBudget = Math.Min(roleUnitCount, throwableUnits.Count);
-                    }
-                    flankerBudget = 0;
-                }
-                else
-                {
-                    flankerBudget = Math.Min(flankerBudget, eligibleUnits.Count - skirmisherBudget);
-                }
-
-                List<Agent> selectedSkirmishers = TakeFirst(throwableUnits, skirmisherBudget);
-                RemoveAgents(eligibleUnits, selectedSkirmishers);
-                List<Agent> selectedFlankers = TakeFirst(eligibleUnits, flankerBudget);
-
-                if (selectedSkirmishers.Count > 0)
-                {
-                    AssignRoleFormation(anchor, skirmisher, selectedSkirmishers, InfantryFormationRole.Skirmisher);
-                }
+                List<Agent> selectedFlankers = TakeFirst(eligibleUnits, roleUnitCount);
 
                 int assignedFlankers = 0;
                 for (int i = 0; i < flankers.Count && assignedFlankers < selectedFlankers.Count; i++)
@@ -264,7 +297,7 @@ namespace SolidWallCohesion
                 return;
             }
 
-            InitializeAiTeams(mission);
+            InitializeTeams(mission);
             List<Team> delegatedTeams;
             lock (Sync)
             {
@@ -274,81 +307,37 @@ namespace SolidWallCohesion
             {
                 TryInitializeTeam(delegatedTeams[i]);
             }
-
-            if (Roles.IsEmpty)
-            {
-                return;
-            }
-
-            var formations = new List<Formation>(Roles.Keys);
-            for (int i = 0; i < formations.Count; i++)
-            {
-                Formation formation = formations[i];
-                if (formation == null || formation.CountOfUnits == 0 ||
-                    GetRole(formation) != InfantryFormationRole.Skirmisher ||
-                    BehaviorSolidWallInfantry.HasAnyThrownAmmoRemaining(formation))
-                {
-                    continue;
-                }
-
-                Formation anchor = GetAnchor(formation);
-                Formation destination = FindSmallestFlanker(formation.Team);
-                if (destination == null && GetFlankerCount(formation.Team) < MaximumFlankerFormations)
-                {
-                    List<Formation> emptyFlankers = GetEmptyFlankerSlots(formation.Team);
-                    if (emptyFlankers.Count > 0)
-                    {
-                        destination = emptyFlankers[0];
-                    }
-                }
-                if (destination == null)
-                {
-                    destination = anchor;
-                }
-
-                if (destination == null)
-                {
-                    continue;
-                }
-
-                List<Agent> units = GetEligibleUnits(formation);
-                if (units.Count > 0)
-                {
-                    if (destination != anchor)
-                    {
-                        Roles[destination] = InfantryFormationRole.Flanker;
-                        Anchors[destination] = anchor;
-                    }
-                    AssignUnits(formation, destination, units);
-                    if (destination != anchor)
-                    {
-                        ApplyAiControl(formation, destination);
-                    }
-                }
-
-                InfantryFormationRole ignoredRole;
-                Roles.TryRemove(formation, out ignoredRole);
-                Formation ignoredAnchor;
-                Anchors.TryRemove(formation, out ignoredAnchor);
-                FormationState.SetFormationSkirmishing(formation, false);
-            }
         }
 
         internal static void Reset()
         {
             Roles.Clear();
             Anchors.Clear();
+            EnemySideAnchors.Clear();
             lock (Sync)
             {
                 InitializedTeams.Clear();
                 DelegatedTeams.Clear();
+                ProtectedDelegatedTeams.Clear();
             }
         }
 
         private static Formation FindAnchor(Team team)
         {
+            Formation sideAnchor;
+            if (team != null && IsEnemySideAI(team) &&
+                EnemySideAnchors.TryGetValue(team.Side, out sideAnchor) && sideAnchor.Team == team)
+            {
+                return sideAnchor;
+            }
+
+            return FindLargestInfantry(team);
+        }
+
+        private static Formation FindLargestInfantry(Team team)
+        {
             Formation best = null;
-            var formations = team.FormationsIncludingEmpty;
+            var formations = team != null ? team.FormationsIncludingEmpty : null;
             if (formations == null)
             {
                 return null;
@@ -367,6 +356,53 @@ namespace SolidWallCohesion
             }
 
             return best;
+        }
+
+        private static void InitializeEnemySideAnchors(Mission mission)
+        {
+            if (mission == null || mission.Teams == null)
+            {
+                return;
+            }
+
+            for (int t = 0; t < mission.Teams.Count; t++)
+            {
+                Team team = mission.Teams[t];
+                if (team == null || !team.IsValid || !IsEnemySideAI(team) ||
+                    EnemySideAnchors.ContainsKey(team.Side))
+                {
+                    continue;
+                }
+
+                Formation best = null;
+                for (int candidateTeamIndex = 0; candidateTeamIndex < mission.Teams.Count; candidateTeamIndex++)
+                {
+                    Team candidateTeam = mission.Teams[candidateTeamIndex];
+                    if (candidateTeam == null || !candidateTeam.IsValid || candidateTeam.IsPlayerTeam ||
+                        candidateTeam.Side != team.Side)
+                    {
+                        continue;
+                    }
+
+                    Formation candidate = FindLargestInfantry(candidateTeam);
+                    if (candidate != null && candidate.CountOfUnits > (best != null ? best.CountOfUnits : 0))
+                    {
+                        best = candidate;
+                    }
+                }
+
+                if (best != null)
+                {
+                    EnemySideAnchors.TryAdd(team.Side, best);
+                }
+            }
+        }
+
+        private static bool IsEnemySideAI(Team team)
+        {
+            Mission mission = Mission.Current;
+            return team != null && !team.IsPlayerTeam &&
+                   (mission == null || mission.PlayerTeam == null || team.Side != mission.PlayerTeam.Side);
         }
 
         private static List<Agent> GetEligibleUnits(Formation formation)
@@ -390,26 +426,23 @@ namespace SolidWallCohesion
             return result;
         }
 
-        private static Formation GetEmptySlot(Team team, FormationClass formationClass)
-        {
-            Formation formation = team.GetFormation(formationClass);
-            return formation != null && formation.CountOfUnits == 0 ? formation : null;
-        }
-
         private static List<Formation> GetEmptyFlankerSlots(Team team)
         {
             List<Formation> result = new List<Formation>();
-            FormationClass[] classes =
+            var formations = team != null ? team.FormationsIncludingEmpty : null;
+            if (formations == null)
             {
-                FormationClass.HeavyInfantry,
-                FormationClass.Ranged,
-                FormationClass.HorseArcher
-            };
+                return result;
+            }
 
-            for (int i = 0; i < classes.Length && result.Count < MaximumFlankerFormations; i++)
+            Formation anchor = FindAnchor(team);
+            Formation infantrySlot = team.GetFormation(FormationClass.Infantry);
+            for (int i = 0; i < formations.Count && result.Count < MaximumFlankerFormations; i++)
             {
-                Formation formation = GetEmptySlot(team, classes[i]);
-                if (formation != null)
+                Formation formation = formations[i];
+                if (formation != null && formation.CountOfUnits == 0 &&
+                    formation != anchor && formation != infantrySlot &&
+                    !IsRoleFormation(formation))
                 {
                     result.Add(formation);
                 }
@@ -418,43 +451,31 @@ namespace SolidWallCohesion
             return result;
         }
 
-        private static Formation FindSmallestFlanker(Team team)
-        {
-            Formation best = null;
-            if (team == null || team.FormationsIncludingEmpty == null)
-            {
-                return null;
-            }
-
-            var formations = team.FormationsIncludingEmpty;
-            for (int i = 0; i < formations.Count; i++)
-            {
-                Formation formation = formations[i];
-                if (formation != null &&
-                    GetRole(formation) == InfantryFormationRole.Flanker &&
-                    (best == null || formation.CountOfUnits < best.CountOfUnits))
-                {
-                    best = formation;
-                }
-            }
-
-            return best;
-        }
-
         private static int GetFlankerCount(Team team)
         {
-            if (team == null || team.FormationsIncludingEmpty == null)
+            Mission mission = Mission.Current;
+            if (team == null || mission == null || mission.Teams == null)
             {
                 return 0;
             }
 
             int count = 0;
-            var formations = team.FormationsIncludingEmpty;
-            for (int i = 0; i < formations.Count; i++)
+            for (int t = 0; t < mission.Teams.Count; t++)
             {
-                if (formations[i] != null && GetRole(formations[i]) == InfantryFormationRole.Flanker)
+                Team sideTeam = mission.Teams[t];
+                if (sideTeam == null || !sideTeam.IsValid || sideTeam.Side != team.Side ||
+                    sideTeam.FormationsIncludingEmpty == null)
                 {
-                    count++;
+                    continue;
+                }
+
+                var formations = sideTeam.FormationsIncludingEmpty;
+                for (int i = 0; i < formations.Count; i++)
+                {
+                    if (formations[i] != null && GetRole(formations[i]) == InfantryFormationRole.Flanker)
+                    {
+                        count++;
+                    }
                 }
             }
 
@@ -465,14 +486,6 @@ namespace SolidWallCohesion
         {
             int safeCount = Math.Max(0, Math.Min(source.Count, count));
             return safeCount == 0 ? new List<Agent>() : source.GetRange(0, safeCount);
-        }
-
-        private static void RemoveAgents(List<Agent> source, List<Agent> removed)
-        {
-            for (int i = 0; i < removed.Count; i++)
-            {
-                source.Remove(removed[i]);
-            }
         }
 
         private static void AssignRoleFormation(
@@ -489,18 +502,23 @@ namespace SolidWallCohesion
             Roles[destination] = role;
             Anchors[destination] = anchor;
             AssignUnits(anchor, destination, agents);
-            ApplyAiControl(anchor, destination);
+            ApplyAiControl(destination);
         }
 
-        private static void ApplyAiControl(Formation source, Formation destination)
+        private static void ApplyAiControl(Formation destination)
         {
-            if (source == null || destination == null || !source.IsAIControlled || destination.IsAIControlled ||
-                destination.Team == null)
+            if (destination == null || destination.Team == null)
             {
                 return;
             }
 
-            OrderController controller = destination.Team.IsPlayerTeam
+            bool isPlayerTeam = destination.Team.IsPlayerTeam;
+            if (!isPlayerTeam && destination.IsAIControlled)
+            {
+                return;
+            }
+
+            OrderController controller = isPlayerTeam
                 ? destination.Team.PlayerOrderController
                 : destination.Team.MasterOrderController;
             if (controller != null)
@@ -516,23 +534,32 @@ namespace SolidWallCohesion
                 return;
             }
 
-            source.OnMassUnitTransferStart();
-            destination.OnMassUnitTransferStart();
+            bool previousTransferState = _allowInternalRoleTransfers;
+            _allowInternalRoleTransfers = true;
             try
             {
-                for (int i = 0; i < agents.Count; i++)
+                source.OnMassUnitTransferStart();
+                destination.OnMassUnitTransferStart();
+                try
                 {
-                    Agent agent = agents[i];
-                    if (agent != null && agent.IsActive() && agent.Formation == source)
+                    for (int i = 0; i < agents.Count; i++)
                     {
-                        agent.Formation = destination;
+                        Agent agent = agents[i];
+                        if (agent != null && agent.IsActive() && agent.Formation == source)
+                        {
+                            agent.Formation = destination;
+                        }
                     }
+                }
+                finally
+                {
+                    source.OnMassUnitTransferEnd();
+                    destination.OnMassUnitTransferEnd();
                 }
             }
             finally
             {
-                source.OnMassUnitTransferEnd();
-                destination.OnMassUnitTransferEnd();
+                _allowInternalRoleTransfers = previousTransferState;
             }
 
             Team team = source.Team;

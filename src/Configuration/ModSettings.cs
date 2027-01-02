@@ -72,8 +72,6 @@ namespace SolidWallCohesion
 
         private float _frontlineRadius = 12.0f;
         private int _frontlineOutnumberRatio = 2;
-        private int _frontlineMinEnemies = 12;
-        private int _globalRoutMaxAllies = 15;
         private int _globalRoutRatio = 3;
 
         private float _widthMatchDepthFactor = 1.0f;
@@ -208,8 +206,6 @@ namespace SolidWallCohesion
 
             FrontlineRadius = 12.0f;
             FrontlineOutnumberRatio = 2;
-            FrontlineMinEnemies = 12;
-            GlobalRoutMaxAllies = 15;
             GlobalRoutRatio = 3;
 
             WidthMatchDepthFactor = 0.40f;
@@ -284,7 +280,7 @@ namespace SolidWallCohesion
             set { if (_frontlineRadius != value) { _frontlineRadius = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyInteger("Frontline Outnumber Ratio", 2, 8, "0'x'", HintText = "Local overwhelm requires enemies inside the check radius to be at least this multiple of BOTH close allies and all allies in the wider support zone. Minimum Frontline Enemies must also be met; success drains morale and may force regrouping.", Order = 1, RequireRestart = false)]
+        [SettingPropertyInteger("Frontline Outnumber Ratio", 2, 8, "0'x'", HintText = "Local overwhelm requires enemies inside the check radius to outnumber both nearby allies and allies in the wider support zone by this ratio. Success drains morale and may force regrouping.", Order = 1, RequireRestart = false)]
         [SettingPropertyGroup("4. Overwhelm & Rout", GroupOrder = 3)]
         public int FrontlineOutnumberRatio
         {
@@ -292,23 +288,7 @@ namespace SolidWallCohesion
             set { if (_frontlineOutnumberRatio != value) { _frontlineOutnumberRatio = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyInteger("Minimum Frontline Enemies", 5, 30, "0", HintText = "Minimum enemy soldiers inside Frontline Check Radius before the outnumber ratio is evaluated. If both checks pass, the soldier loses morale and tries to regroup; with no healthy formation, morale can fall to panic/retreat.", Order = 2, RequireRestart = false)]
-        [SettingPropertyGroup("4. Overwhelm & Rout", GroupOrder = 3)]
-        public int FrontlineMinEnemies
-        {
-            get { return _frontlineMinEnemies; }
-            set { if (_frontlineMinEnemies != value) { _frontlineMinEnemies = value; OnPropertyChanged(); } }
-        }
-
-        [SettingPropertyInteger("Global Rout: Max Remaining Troops", 5, 30, "0", HintText = "Global rout is considered only when one side has this many or fewer active, non-retreating troops left. The opposing side must also meet the ratio setting and have at least 20 active troops.", Order = 3, RequireRestart = false)]
-        [SettingPropertyGroup("4. Overwhelm & Rout", GroupOrder = 3)]
-        public int GlobalRoutMaxAllies
-        {
-            get { return _globalRoutMaxAllies; }
-            set { if (_globalRoutMaxAllies != value) { _globalRoutMaxAllies = value; OnPropertyChanged(); } }
-        }
-
-        [SettingPropertyInteger("Global Rout: Enemy Ratio", 2, 8, "0'x'", HintText = "Once a side is at or below Max Remaining Troops, the other side must have at least this multiple of its active, non-retreating troops (and at least 20 total). If so, the weaker side is routed.", Order = 4, RequireRestart = false)]
+        [SettingPropertyInteger("Global Rout: Enemy Ratio", 2, 8, "0'x'", HintText = "When one side's active, non-retreating troop count is this multiple of the opposing side's count, the smaller side is routed.", Order = 2, RequireRestart = false)]
         [SettingPropertyGroup("4. Overwhelm & Rout", GroupOrder = 3)]
         public int GlobalRoutRatio
         {
@@ -316,7 +296,7 @@ namespace SolidWallCohesion
             set { if (_globalRoutRatio != value) { _globalRoutRatio = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyFloatingInteger("Maximum Infantry Line Width", 0.25f, 1.0f, "0.00", HintText = "Maximum fraction of available formation width used for enemy-width matching. The two-rank cap still applies; with local melee advantage, the line spreads to that cap. Used only when Match Enemy Infantry Width is on.", Order = 0, RequireRestart = false)]
+        [SettingPropertyFloatingInteger("Maximum Infantry Line Width", 0.25f, 1.0f, "0.00", HintText = "Maximum fraction of available formation width used for enemy-width matching. The three-rank minimum still applies; with local melee advantage, the line spreads only as wide as that limit allows. Used only when Match Enemy Infantry Width is on.", Order = 0, RequireRestart = false)]
         [SettingPropertyGroup("5. Formations & Defense", GroupOrder = 4)]
         public float WidthMatchDepthFactor
         {

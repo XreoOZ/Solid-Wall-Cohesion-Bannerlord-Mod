@@ -13,11 +13,9 @@ namespace SolidWallCohesion
             MBList<Agent> nearbyBuffer,
             IDictionary<Formation, Agent> formationAnchors,
             float frontlineRadius,
-            int frontlineMinEnemies,
             int frontlineOutnumberRatio,
             float waveringMoraleFloor,
             float overwhelmMoraleShock,
-            int globalRoutMaxAllies,
             int globalRoutRatio)
         {
             if (mission == null)
@@ -75,7 +73,7 @@ namespace SolidWallCohesion
                         }
                     }
 
-                    if (localEnemies >= frontlineMinEnemies &&
+                    if (localEnemies > 0 &&
                         localEnemies >= localAllies * frontlineOutnumberRatio &&
                         localEnemies >= supportZoneAllies * frontlineOutnumberRatio)
                     {
@@ -135,11 +133,11 @@ namespace SolidWallCohesion
                 }
             }
 
-            if (attackerCount > 0 && attackerCount <= globalRoutMaxAllies && defenderCount >= 20 && defenderCount >= attackerCount * globalRoutRatio)
+            if (attackerCount > 0 && defenderCount >= attackerCount * globalRoutRatio)
             {
                 GlobalRoutFeature.RoutSide(mission, BattleSideEnum.Attacker);
             }
-            else if (defenderCount > 0 && defenderCount <= globalRoutMaxAllies && attackerCount >= 20 && attackerCount >= defenderCount * globalRoutRatio)
+            else if (defenderCount > 0 && attackerCount >= defenderCount * globalRoutRatio)
             {
                 GlobalRoutFeature.RoutSide(mission, BattleSideEnum.Defender);
             }

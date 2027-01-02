@@ -12,7 +12,7 @@ namespace SolidWallCohesion
     internal static class CombatSpacingFeature
     {
         private const float MajorityReachCoverage = 0.80f;
-        private const float EngagementGapInset = 0.75f;
+        private const float EngagementGapInset = 1.50f;
 
         private static readonly ConcurrentDictionary<Formation, float> CachedCombatGaps =
             new ConcurrentDictionary<Formation, float>();
@@ -23,7 +23,7 @@ namespace SolidWallCohesion
         {
             float cached;
             float measured = form != null && CachedCombatGaps.TryGetValue(form, out cached) ? cached : 0.90f;
-            return Math.Max(0.25f, measured - EngagementGapInset);
+            return Math.Max(0.10f, measured - EngagementGapInset);
         }
 
         internal static float GetCachedFormationThrowRange(Formation form)

@@ -19,18 +19,25 @@ namespace SolidWallCohesion
     [HarmonyPatch(typeof(TacticComponent))]
     internal static class KeepSplitFormationsTacticPatches
     {
-        internal static bool ShouldPreservePlayerFormations(Team team)
+        internal static bool ShouldPreserveSplitFormations(Team team)
         {
             if (Mission.Current == null || Mission.Current.Mode != MissionMode.Battle || !Mission.Current.IsDeploymentFinished)
             {
                 return false;
             }
             var cfg = ModSettings.Instance;
-            if (cfg != null && (!cfg.EnableMod || !cfg.KeepSplitRegimentsOnDelegate))
+            if (cfg != null && !cfg.EnableMod)
             {
                 return false;
             }
-            return team != null && team.IsPlayerTeam;
+            if (team == null)
+            {
+                return false;
+            }
+
+            return InfantryRoleFormationFeature.HasRoleFormations(team) ||
+                   InfantryRoleFormationFeature.IsProtectedDelegatedTeam(team) ||
+                   (team.IsPlayerTeam && (cfg == null || cfg.KeepSplitRegimentsOnDelegate));
         }
 
         [HarmonyPrefix]
@@ -40,7 +47,7 @@ namespace SolidWallCohesion
             List<Formation> __0,
             ref List<Formation> __result)
         {
-            if (__instance != null && ShouldPreservePlayerFormations(__instance.Team))
+            if (__instance != null && ShouldPreserveSplitFormations(__instance.Team))
             {
                 __result = __0;
                 return false;
@@ -52,7 +59,7 @@ namespace SolidWallCohesion
         [HarmonyPatch("SplitFormationClassIntoGivenNumber")]
         private static bool SplitFormationClassPrefix(TacticComponent __instance)
         {
-            if (__instance != null && ShouldPreservePlayerFormations(__instance.Team))
+            if (__instance != null && ShouldPreserveSplitFormations(__instance.Team))
             {
                 return false;
             }
@@ -67,7 +74,7 @@ namespace SolidWallCohesion
         [HarmonyPatch("ManageFormationCounts", new Type[] { typeof(int), typeof(int), typeof(int), typeof(int) })]
         private static bool ManageFormationCountsArgsPrefix(TacticComponent __instance)
         {
-            if (__instance != null && ShouldPreservePlayerFormations(__instance.Team))
+            if (__instance != null && ShouldPreserveSplitFormations(__instance.Team))
             {
                 return false;
             }
@@ -78,35 +85,59 @@ namespace SolidWallCohesion
     [HarmonyPatch(typeof(Formation))]
     internal static class PreventAITransferOnPlayerTeamPatch
     {
-        [HarmonyPrefix]
-        [HarmonyPatch("TransferUnitsAux")]
-        private static bool TransferUnitsAuxPrefix(
-            Formation __instance,
-            bool __2)
+        private static bool ShouldBlockFormationTransfer(Formation source, Formation destination)
         {
-            if (!__2 &&
-                __instance != null &&
-                KeepSplitFormationsTacticPatches.ShouldPreservePlayerFormations(__instance.Team) &&
-                Mission.Current != null &&
-                Mission.Current.IsDeploymentFinished)
+            if (InfantryRoleFormationFeature.IsInternalRoleTransfer ||
+                source == null ||
+                Mission.Current == null ||
+                !Mission.Current.IsDeploymentFinished)
             {
                 return false;
             }
-            return true;
+
+            bool preserveTeam = IsRoleOrDelegatedTeam(source.Team) ||
+                                (destination != null && IsRoleOrDelegatedTeam(destination.Team));
+            if (!preserveTeam)
+            {
+                return false;
+            }
+
+            return IsInfantryOrRoleFormation(source) || IsInfantryOrRoleFormation(destination);
+        }
+
+        private static bool IsRoleOrDelegatedTeam(Team team)
+        {
+            return team != null &&
+                   (InfantryRoleFormationFeature.HasRoleFormations(team) ||
+                    InfantryRoleFormationFeature.IsProtectedDelegatedTeam(team));
+        }
+
+        private static bool IsInfantryOrRoleFormation(Formation formation)
+        {
+            return formation != null &&
+                   (InfantryRoleFormationFeature.IsRoleFormation(formation) ||
+                    (formation.QuerySystem != null && formation.QuerySystem.IsInfantryFormation));
+        }
+
+        [HarmonyPrefix]
+        [HarmonyPatch("TransferUnits")]
+        private static bool TransferUnitsPrefix(Formation __instance, Formation __0)
+        {
+            return !ShouldBlockFormationTransfer(__instance, __0);
+        }
+
+        [HarmonyPrefix]
+        [HarmonyPatch("TransferUnitsAux")]
+        private static bool TransferUnitsAuxPrefix(Formation __instance, Formation __0)
+        {
+            return !ShouldBlockFormationTransfer(__instance, __0);
         }
 
         [HarmonyPrefix]
         [HarmonyPatch("TransferUnitsWithPriorityFunction")]
-        private static bool TransferUnitsWithPriorityPrefix(Formation __instance)
+        private static bool TransferUnitsWithPriorityPrefix(Formation __instance, Formation __0)
         {
-            if (__instance != null &&
-                KeepSplitFormationsTacticPatches.ShouldPreservePlayerFormations(__instance.Team) &&
-                Mission.Current != null &&
-                Mission.Current.IsDeploymentFinished)
-            {
-                return false;
-            }
-            return true;
+            return !ShouldBlockFormationTransfer(__instance, __0);
         }
     }
 
@@ -136,7 +167,7 @@ namespace SolidWallCohesion
                    form.IsAIControlled &&
                    form.CountOfUnits > 0 &&
                    form.QuerySystem != null &&
-                   (isRoleFormation || (form.CountOfUnits >= 10 && form.QuerySystem.IsInfantryFormation));
+                   (isRoleFormation || form.QuerySystem.IsInfantryFormation);
         }
 
         internal static void EnsureSolidWallBehaviorAdded(Formation form)

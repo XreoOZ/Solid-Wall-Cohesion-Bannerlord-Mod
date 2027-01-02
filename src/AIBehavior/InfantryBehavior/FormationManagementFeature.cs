@@ -19,7 +19,7 @@ namespace SolidWallCohesion
         }
 
         // =====================================================================
-        public void EnforceMinimumTwoRanks(Mission mission)
+        public void EnforceMinimumThreeRanks(Mission mission)
         {
             var teams = mission.Teams;
             if (teams == null)
@@ -41,8 +41,7 @@ namespace SolidWallCohesion
                 {
                     Formation form = formations[f];
                     if (form == null ||
-                        !form.IsAIControlled ||
-                        form.CountOfUnits < 2 ||
+                        form.CountOfUnits < 3 ||
                         form.QuerySystem == null ||
                         (!form.QuerySystem.IsInfantryFormation && !InfantryRoleFormationFeature.IsRoleFormation(form)) ||
                         (now - FormationState.GetLastFormationMeleeContactTime(form)) <= 5.0f)
@@ -58,9 +57,9 @@ namespace SolidWallCohesion
                         continue;
                     }
 
-                    float maxTwoRankWidth = Math.Max(form.MinimumWidth, form.MaximumWidth * 0.48f);
+                    float maxThreeRankWidth = Math.Max(form.MinimumWidth, form.MaximumWidth * 0.32f);
                     LineFormation line = form.Arrangement as LineFormation;
-                    bool tooThin = (line != null && line.RankCount < 2) || (form.Width > maxTwoRankWidth + 1.5f);
+                    bool tooThin = (line != null && line.RankCount < 3) || (form.Width > maxThreeRankWidth + 1.5f);
 
                     if (tooThin)
                     {
@@ -68,7 +67,7 @@ namespace SolidWallCohesion
                         _lastWidthChangeTime.TryGetValue(form, out lastWChange);
                         if (now - lastWChange >= 2.5f)
                         {
-                            form.SetFormOrder(FormOrder.FormOrderCustom(maxTwoRankWidth), true);
+                            form.SetFormOrder(FormOrder.FormOrderCustom(maxThreeRankWidth), true);
                             _lastWidthChangeTime[form] = now;
                         }
                     }
@@ -128,8 +127,8 @@ namespace SolidWallCohesion
                     }
 
                     float minW = form.MinimumWidth;
-                    float twoRankCap = Math.Max(minW, form.MaximumWidth * 0.48f);
-                    float maxSafeW = Math.Min(twoRankCap, Math.Max(minW, form.MaximumWidth * widthMatchDepthFactor));
+                    float threeRankCap = Math.Max(minW, form.MaximumWidth * 0.32f);
+                    float maxSafeW = Math.Min(threeRankCap, Math.Max(minW, form.MaximumWidth * widthMatchDepthFactor));
                     float targetW = isAdvantaged ? maxSafeW : opposingInfantryWidth;
                     if (targetW < minW) targetW = minW;
                     else if (targetW > maxSafeW) targetW = maxSafeW;

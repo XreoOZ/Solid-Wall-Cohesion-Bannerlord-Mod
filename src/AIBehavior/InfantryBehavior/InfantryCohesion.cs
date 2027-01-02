@@ -44,6 +44,9 @@ namespace SolidWallCohesion
                 FormationAdvantageSystem.UpdateLocalPowerModel(mission, enableAntiChargeWall);
             }
 
+            Dictionary<Formation, MovementOrder.MovementOrderEnum> effectiveOrders =
+                new Dictionary<Formation, MovementOrder.MovementOrderEnum>();
+            Dictionary<Formation, bool> looseFormationStates = new Dictionary<Formation, bool>();
             float allySum = 0f;
             int allyTotal = 0;
             int allyWavering = 0;
@@ -79,11 +82,21 @@ namespace SolidWallCohesion
                     distToRegiment = agent.Position.AsVec2.Distance(anchorAgent.Position.AsVec2);
                 }
 
-                bool isLooseOrScatter = FormationFeatureHelpers.IsLooseOrScatter(formation);
+                bool isLooseOrScatter;
+                if (!looseFormationStates.TryGetValue(formation, out isLooseOrScatter))
+                {
+                    isLooseOrScatter = FormationFeatureHelpers.IsLooseOrScatter(formation);
+                    looseFormationStates.Add(formation, isLooseOrScatter);
+                }
                 float effectiveMaxDrift = Math.Max(maxRegimentDrift, formation.Width * 0.65f + 10.0f);
                 bool farFromRegiment = hasValidAnchor && distToRegiment > effectiveMaxDrift && formation.CountOfUnits > 5;
 
-                MovementOrder.MovementOrderEnum curOrderEnum = FormationFeatureHelpers.GetMovementOrderEnum(formation);
+                MovementOrder.MovementOrderEnum curOrderEnum;
+                if (!effectiveOrders.TryGetValue(formation, out curOrderEnum))
+                {
+                    curOrderEnum = FormationFeatureHelpers.GetEffectiveMovementOrderEnum(formation);
+                    effectiveOrders.Add(formation, curOrderEnum);
+                }
                 bool isChargingOrder = curOrderEnum == MovementOrder.MovementOrderEnum.Charge ||
                                        curOrderEnum == MovementOrder.MovementOrderEnum.ChargeToTarget;
                 bool isRetreatingOrder = curOrderEnum == MovementOrder.MovementOrderEnum.FallBack ||
@@ -234,7 +247,7 @@ namespace SolidWallCohesion
                         ShieldWallRankSpearAggressionPatch.ApplyShieldWallMeleeCurve(agent, agent.HumanAIComponent);
                     }
 
-                    MovementOrder.MovementOrderEnum ordCheck = FormationFeatureHelpers.GetMovementOrderEnum(formation);
+                    MovementOrder.MovementOrderEnum ordCheck = curOrderEnum;
                     bool canMeleeRelease = ordCheck != MovementOrder.MovementOrderEnum.FallBack &&
                                            ordCheck != MovementOrder.MovementOrderEnum.Retreat;
                     if (canMeleeRelease)
@@ -318,7 +331,7 @@ namespace SolidWallCohesion
 
                 // Surgical Anti-Bait: drop melee target lock ONLY if enemy is far (> 4.5m) or soldier drifted far from regiment.
                 // NEVER disable SetAutomaticTargetSelection and NEVER freeze via SetScriptedPositionAndDirection!
-                MovementOrder.MovementOrderEnum orderEnum = FormationFeatureHelpers.GetMovementOrderEnum(formation);
+                MovementOrder.MovementOrderEnum orderEnum = curOrderEnum;
                 if (orderEnum == MovementOrder.MovementOrderEnum.Charge ||
                     orderEnum == MovementOrder.MovementOrderEnum.ChargeToTarget ||
                     orderEnum == MovementOrder.MovementOrderEnum.FallBack)

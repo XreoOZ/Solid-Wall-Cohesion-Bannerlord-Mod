@@ -212,13 +212,25 @@ namespace SolidWallCohesion
 
         internal static float GetRoleAllocationTroopCountRatio(Mission mission, Formation formation)
         {
+            int friendlyCount;
+            int enemyCount;
+            GetRoleAllocationTroopCounts(mission, formation, out friendlyCount, out enemyCount);
+            return enemyCount > 0 ? (float)friendlyCount / enemyCount : 0f;
+        }
+
+        internal static void GetRoleAllocationTroopCounts(
+            Mission mission,
+            Formation formation,
+            out int friendlyCount,
+            out int enemyCount)
+        {
+            friendlyCount = 0;
+            enemyCount = 0;
             if (mission == null || mission.Teams == null || formation == null || formation.Team == null)
             {
-                return 0f;
+                return;
             }
 
-            float friendlyCount = 0f;
-            float enemyCount = 0f;
             var teams = mission.Teams;
             for (int t = 0; t < teams.Count; t++)
             {
@@ -254,8 +266,6 @@ namespace SolidWallCohesion
                     }
                 }
             }
-
-            return enemyCount > 0f ? friendlyCount / enemyCount : 0f;
         }
 
         internal static bool IsAdvantaged(Formation formation)

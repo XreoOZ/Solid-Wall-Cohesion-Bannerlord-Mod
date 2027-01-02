@@ -486,7 +486,7 @@ namespace SolidWallCohesion
 
         internal static bool IsFormationCharging(Formation form)
         {
-            MovementOrder.MovementOrderEnum ord = FormationFeatureHelpers.GetMovementOrderEnum(form);
+            MovementOrder.MovementOrderEnum ord = FormationFeatureHelpers.GetEffectiveMovementOrderEnum(form);
             return ord == MovementOrder.MovementOrderEnum.Charge ||
                    ord == MovementOrder.MovementOrderEnum.ChargeToTarget;
         }

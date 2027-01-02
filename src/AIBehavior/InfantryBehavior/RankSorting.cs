@@ -105,7 +105,7 @@ namespace SolidWallCohesion
                     frontUnits.Sort(delegate(KeyValuePair<Agent, int> x, KeyValuePair<Agent, int> y) { return x.Value.CompareTo(y.Value); });
                     backUnits.Sort(delegate(KeyValuePair<Agent, int> x, KeyValuePair<Agent, int> y) { return y.Value.CompareTo(x.Value); });
 
-                    int maxSwaps = Math.Min(16, Math.Min(frontUnits.Count, backUnits.Count));
+                    int maxSwaps = Math.Min(frontUnits.Count, backUnits.Count);
                     for (int s = 0; s < maxSwaps; s++)
                     {
                         if (frontUnits[s].Value >= backUnits[s].Value)
