@@ -37,7 +37,6 @@ namespace SolidWallCohesion
         private bool _keepSplitRegimentsOnDelegate = true;
         private bool _enableCombatSpacing = true;
         private bool _showMoraleBar = false;
-        private bool _shieldWallStayStill = true;
         private bool _aiInfantryAdvanceInsteadOfCharge = true;
         private bool _preferLongestMeleeWeapon = true;
         private bool _aggressiveShieldWallCombat = true;
@@ -81,7 +80,7 @@ namespace SolidWallCohesion
         private float _shieldWallInfantryTriggerDist = 50.0f;
         private float _shieldWallRangedTriggerDist = 140.0f;
 
-        [SettingPropertyBool("Enable Mod", HintText = "Master switch to enable or disable Solid Wall & Morale Realism.", Order = 0, RequireRestart = false)]
+        [SettingPropertyBool("Enable Mod", HintText = "Master switch for all mod features.", Order = 0, RequireRestart = false)]
         [SettingPropertyGroup("1. General", GroupOrder = 0)]
         public bool EnableMod
         {
@@ -89,96 +88,88 @@ namespace SolidWallCohesion
             set { if (_enableMod != value) { _enableMod = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyBool("Strict 1-Regiment Discipline (Anti-Bait)", HintText = "Prevents non-charging infantry from breaking formation to chase bait or stragglers.", Order = 1, RequireRestart = false)]
-        [SettingPropertyGroup("1. General", GroupOrder = 0)]
+        [SettingPropertyBool("Infantry Regiment Cohesion", HintText = "Keeps infantry with its regiment instead of chasing isolated enemies.", Order = 0, RequireRestart = false)]
+        [SettingPropertyGroup("2. Infantry AI", GroupOrder = 1)]
         public bool EnableRegroupPullBack
         {
             get { return _enableRegroupPullBack; }
             set { if (_enableRegroupPullBack != value) { _enableRegroupPullBack = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyBool("Enable Width Matching", HintText = "AI infantry formations match opposing infantry line width (ON by default).", Order = 2, RequireRestart = false)]
-        [SettingPropertyGroup("1. General", GroupOrder = 0)]
+        [SettingPropertyBool("Match Enemy Infantry Width", HintText = "AI infantry adjusts its line width to the opposing infantry formation.", Order = 1, RequireRestart = false)]
+        [SettingPropertyGroup("2. Infantry AI", GroupOrder = 1)]
         public bool EnableWidthMatching
         {
             get { return _enableWidthMatching; }
             set { if (_enableWidthMatching != value) { _enableWidthMatching = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyBool("AI Infantry Auto-ShieldWall", HintText = "AI infantry automatically raises Shield Wall when taking missile fire or closing into combat distance.", Order = 3, RequireRestart = false)]
-        [SettingPropertyGroup("1. General", GroupOrder = 0)]
+        [SettingPropertyBool("AI Shield Wall on Threat", HintText = "AI infantry raises Shield Wall under missile threat or near enemy infantry.", Order = 2, RequireRestart = false)]
+        [SettingPropertyGroup("2. Infantry AI", GroupOrder = 1)]
         public bool EnableAIAutoShieldWall
         {
             get { return _enableAIAutoShieldWall; }
             set { if (_enableAIAutoShieldWall != value) { _enableAIAutoShieldWall = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyBool("Enable Overwhelm Rout", HintText = "Forces heavily outnumbered infantry to join healthy allied regiments or rout realistically.", Order = 4, RequireRestart = false)]
-        [SettingPropertyGroup("1. General", GroupOrder = 0)]
+        [SettingPropertyBool("Overwhelm Routing", HintText = "Outnumbered frontline infantry may regroup or rout instead of fighting to the last man.", Order = 0, RequireRestart = false)]
+        [SettingPropertyGroup("4. Overwhelm & Rout", GroupOrder = 3)]
         public bool EnableOverwhelmRout
         {
             get { return _enableOverwhelmRout; }
             set { if (_enableOverwhelmRout != value) { _enableOverwhelmRout = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyBool("Keep Split Regiments on Delegate (F6)", HintText = "Prevents AI Delegate Command from merging your manually split formations back into one.", Order = 5, RequireRestart = false)]
-        [SettingPropertyGroup("1. General", GroupOrder = 0)]
+        [SettingPropertyBool("Keep Split Formations on F6", HintText = "Prevents Delegate Command from merging manually split player formations.", Order = 3, RequireRestart = false)]
+        [SettingPropertyGroup("2. Infantry AI", GroupOrder = 1)]
         public bool KeepSplitRegimentsOnDelegate
         {
             get { return _keepSplitRegimentsOnDelegate; }
             set { if (_keepSplitRegimentsOnDelegate != value) { _keepSplitRegimentsOnDelegate = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyBool("Enable Combat / Spear Spacing", HintText = "Keeps realistic weapon-reach spacing between frontlines (spears hold spear reach; swords close into sword reach).", Order = 6, RequireRestart = false)]
-        [SettingPropertyGroup("1. General", GroupOrder = 0)]
+        [SettingPropertyBool("Weapon-Reach Spacing", HintText = "Sets infantry engagement distance from their melee weapon reach.", Order = 4, RequireRestart = false)]
+        [SettingPropertyGroup("2. Infantry AI", GroupOrder = 1)]
         public bool EnableCombatSpacing
         {
             get { return _enableCombatSpacing; }
             set { if (_enableCombatSpacing != value) { _enableCombatSpacing = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyBool("Show Morale Bar HUD", HintText = "Displays a live Infantry Morale bar window during battle.", Order = 7, RequireRestart = false)]
-        [SettingPropertyGroup("1. General", GroupOrder = 0)]
+        [SettingPropertyBool("Show Morale Bar", HintText = "Displays the live infantry morale bar during battle.", Order = 0, RequireRestart = false)]
+        [SettingPropertyGroup("8. HUD & Audio", GroupOrder = 7)]
         public bool ShowMoraleBar
         {
             get { return _showMoraleBar; }
             set { if (_showMoraleBar != value) { _showMoraleBar = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyBool("ShieldWall Stay Still in Rank", HintText = "In Shield Wall, soldiers hold their ground and fight from their rank instead of stepping forward and running back.", Order = 8, RequireRestart = false)]
-        [SettingPropertyGroup("1. General", GroupOrder = 0)]
-        public bool ShieldWallStayStill
-        {
-            get { return _shieldWallStayStill; }
-            set { if (_shieldWallStayStill != value) { _shieldWallStayStill = value; OnPropertyChanged(); } }
-        }
-
-        [SettingPropertyBool("AI Infantry: Advance Instead of Charge", HintText = "Prevents AI commanders from picking chaotic Charge/TacticalCharge for infantry, keeping them advancing in disciplined formation.", Order = 9, RequireRestart = false)]
-        [SettingPropertyGroup("1. General", GroupOrder = 0)]
+        [SettingPropertyBool("AI Infantry: Advance Instead of Charge", HintText = "Keeps AI infantry advancing in formation instead of using Charge orders.", Order = 5, RequireRestart = false)]
+        [SettingPropertyGroup("2. Infantry AI", GroupOrder = 1)]
         public bool AIInfantryAdvanceInsteadOfCharge
         {
             get { return _aiInfantryAdvanceInsteadOfCharge; }
             set { if (_aiInfantryAdvanceInsteadOfCharge != value) { _aiInfantryAdvanceInsteadOfCharge = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyBool("AI Infantry Smart Spear/Sword Switch", HintText = "Switches dynamically between long spears, medium spears, and short sidearms by enemy distance without interrupting animations.", Order = 10, RequireRestart = false)]
-        [SettingPropertyGroup("1. General", GroupOrder = 0)]
+        [SettingPropertyBool("AI Infantry Weapon Switching", HintText = "Chooses spears or sidearms based on enemy distance.", Order = 6, RequireRestart = false)]
+        [SettingPropertyGroup("2. Infantry AI", GroupOrder = 1)]
         public bool PreferLongestMeleeWeapon
         {
             get { return _preferLongestMeleeWeapon; }
             set { if (_preferLongestMeleeWeapon != value) { _preferLongestMeleeWeapon = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyBool("Aggressive ShieldWall & Rank 2-3 Spears", HintText = "Raises Shield Wall melee attack intensity (fixes passive turtling) and lets Rank 2/3 long spears thrust over shoulders while holding rank.", Order = 11, RequireRestart = false)]
-        [SettingPropertyGroup("1. General", GroupOrder = 0)]
+        [SettingPropertyBool("Active Shield Wall Combat", HintText = "Improves melee aggression and allows rear-rank spears to thrust over the front ranks.", Order = 7, RequireRestart = false)]
+        [SettingPropertyGroup("2. Infantry AI", GroupOrder = 1)]
         public bool AggressiveShieldWallCombat
         {
             get { return _aggressiveShieldWallCombat; }
             set { if (_aggressiveShieldWallCombat != value) { _aggressiveShieldWallCombat = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyBool("Battle Warcries & Combat Shouts", HintText = "Plays built-in Bannerlord warcries and combat shouts when infantry walls advance into clash and fight face-to-face.", Order = 12, RequireRestart = false)]
-        [SettingPropertyGroup("1. General", GroupOrder = 0)]
+        [SettingPropertyBool("Battle Warcries", HintText = "Plays combat shouts as infantry advances and enters melee.", Order = 1, RequireRestart = false)]
+        [SettingPropertyGroup("8. HUD & Audio", GroupOrder = 7)]
         public bool EnableBattleWarcries
         {
             get { return _enableBattleWarcries; }
@@ -186,7 +177,7 @@ namespace SolidWallCohesion
         }
 
         [JsonIgnore]
-        [SettingPropertyButton("Reset All Settings to Default", Content = "Reset Defaults", Order = 13, RequireRestart = false, HintText = "Resets every slider and toggle back to the latest recommended default values.")]
+        [SettingPropertyButton("Reset All Settings", Content = "Reset Defaults", Order = 1, RequireRestart = false, HintText = "Restores the recommended default values.")]
         [SettingPropertyGroup("1. General", GroupOrder = 0)]
         public Action ResetToDefaults
         {
@@ -204,7 +195,6 @@ namespace SolidWallCohesion
             KeepSplitRegimentsOnDelegate = true;
             EnableCombatSpacing = true;
             ShowMoraleBar = false;
-            ShieldWallStayStill = true;
             AIInfantryAdvanceInsteadOfCharge = true;
             PreferLongestMeleeWeapon = true;
             AggressiveShieldWallCombat = true;
@@ -246,208 +236,208 @@ namespace SolidWallCohesion
             }
         }
 
-        [SettingPropertyFloatingInteger("Close Cohesion Radius (m)", 1.5f, 6.0f, "0.0 'm'", HintText = "Shoulder-to-shoulder distance to nearest ally.", Order = 0, RequireRestart = false)]
-        [SettingPropertyGroup("2. Cohesion & Regiment", GroupOrder = 1)]
+        [SettingPropertyFloatingInteger("Close Ally Distance (m)", 1.5f, 6.0f, "0.0 'm'", HintText = "Distance used to identify nearby allies in the same wall.", Order = 0, RequireRestart = false)]
+        [SettingPropertyGroup("3. Cohesion & Morale", GroupOrder = 2)]
         public float CloseCohesionRadius
         {
             get { return _closeCohesionRadius; }
             set { if (_closeCohesionRadius != value) { _closeCohesionRadius = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyFloatingInteger("Support Radius (m)", 5.0f, 20.0f, "0.0 'm'", HintText = "Radius to count nearby allies for Solid Wall morale bonus (5+ allies).", Order = 1, RequireRestart = false)]
-        [SettingPropertyGroup("2. Cohesion & Regiment", GroupOrder = 1)]
+        [SettingPropertyFloatingInteger("Ally Support Radius (m)", 5.0f, 20.0f, "0.0 'm'", HintText = "Radius for counting nearby allies toward cohesion and morale.", Order = 1, RequireRestart = false)]
+        [SettingPropertyGroup("3. Cohesion & Morale", GroupOrder = 2)]
         public float SupportRadius
         {
             get { return _supportRadius; }
             set { if (_supportRadius != value) { _supportRadius = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyFloatingInteger("Max Regiment Drift (m)", 8.0f, 35.0f, "0.0 'm'", HintText = "Base max distance from the main regiment cluster before a soldier is treated as separated.", Order = 2, RequireRestart = false)]
-        [SettingPropertyGroup("2. Cohesion & Regiment", GroupOrder = 1)]
+        [SettingPropertyFloatingInteger("Maximum Regiment Drift (m)", 8.0f, 35.0f, "0.0 'm'", HintText = "Maximum distance from the regiment before a soldier is treated as separated.", Order = 2, RequireRestart = false)]
+        [SettingPropertyGroup("3. Cohesion & Morale", GroupOrder = 2)]
         public float MaxRegimentDrift
         {
             get { return _maxRegimentDrift; }
             set { if (_maxRegimentDrift != value) { _maxRegimentDrift = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyFloatingInteger("Wavering Morale Floor", 10.0f, 50.0f, "0.0", HintText = "Morale threshold used when orderly-retreating into a healthy allied regiment.", Order = 3, RequireRestart = false)]
-        [SettingPropertyGroup("2. Cohesion & Regiment", GroupOrder = 1)]
+        [SettingPropertyFloatingInteger("Morale Floor", 10.0f, 50.0f, "0.0", HintText = "Lowest morale maintained by cohesion and retreat effects.", Order = 3, RequireRestart = false)]
+        [SettingPropertyGroup("3. Cohesion & Morale", GroupOrder = 2)]
         public float WaveringMoraleFloor
         {
             get { return _waveringMoraleFloor; }
             set { if (_waveringMoraleFloor != value) { _waveringMoraleFloor = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyFloatingInteger("Solid Wall Morale Bonus", 0.0f, 10.0f, "0.0", HintText = "Morale gained per 0.5s when tightly formed in the main regiment.", Order = 4, RequireRestart = false)]
-        [SettingPropertyGroup("2. Cohesion & Regiment", GroupOrder = 1)]
+        [SettingPropertyFloatingInteger("Cohesion Morale Gain", 0.0f, 10.0f, "0.0", HintText = "Morale gained over time while infantry stays tightly formed.", Order = 4, RequireRestart = false)]
+        [SettingPropertyGroup("3. Cohesion & Morale", GroupOrder = 2)]
         public float SolidWallMoraleBonus
         {
             get { return _solidWallMoraleBonus; }
             set { if (_solidWallMoraleBonus != value) { _solidWallMoraleBonus = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyFloatingInteger("Frontline Check Radius (m)", 6.0f, 25.0f, "0.0 'm'", HintText = "Local frontline radius to check overwhelming enemy odds (paired with a 25m allied support zone).", Order = 0, RequireRestart = false)]
-        [SettingPropertyGroup("3. Overwhelm & Rout", GroupOrder = 2)]
+        [SettingPropertyFloatingInteger("Frontline Check Radius (m)", 6.0f, 25.0f, "0.0 'm'", HintText = "Radius used to measure local infantry odds.", Order = 0, RequireRestart = false)]
+        [SettingPropertyGroup("4. Overwhelm & Rout", GroupOrder = 3)]
         public float FrontlineRadius
         {
             get { return _frontlineRadius; }
             set { if (_frontlineRadius != value) { _frontlineRadius = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyInteger("Frontline Outnumber Ratio", 2, 8, "0'x'", HintText = "Enemy-to-ally ratio in frontline radius to trigger overwhelm shock (e.g. 4x = 4:1).", Order = 1, RequireRestart = false)]
-        [SettingPropertyGroup("3. Overwhelm & Rout", GroupOrder = 2)]
+        [SettingPropertyInteger("Frontline Outnumber Ratio", 2, 8, "0'x'", HintText = "Enemy-to-ally ratio required to trigger local overwhelm effects.", Order = 1, RequireRestart = false)]
+        [SettingPropertyGroup("4. Overwhelm & Rout", GroupOrder = 3)]
         public int FrontlineOutnumberRatio
         {
             get { return _frontlineOutnumberRatio; }
             set { if (_frontlineOutnumberRatio != value) { _frontlineOutnumberRatio = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyInteger("Frontline Min Enemies", 5, 30, "0", HintText = "Minimum enemies in frontline radius before overwhelm shock triggers.", Order = 2, RequireRestart = false)]
-        [SettingPropertyGroup("3. Overwhelm & Rout", GroupOrder = 2)]
+        [SettingPropertyInteger("Minimum Frontline Enemies", 5, 30, "0", HintText = "Minimum nearby enemies before local overwhelm effects can trigger.", Order = 2, RequireRestart = false)]
+        [SettingPropertyGroup("4. Overwhelm & Rout", GroupOrder = 3)]
         public int FrontlineMinEnemies
         {
             get { return _frontlineMinEnemies; }
             set { if (_frontlineMinEnemies != value) { _frontlineMinEnemies = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyInteger("Global Rout Max Allies", 5, 30, "0", HintText = "Maximum remaining active troops on a side for Global Rout (e.g. 100 vs 5).", Order = 3, RequireRestart = false)]
-        [SettingPropertyGroup("3. Overwhelm & Rout", GroupOrder = 2)]
+        [SettingPropertyInteger("Global Rout: Max Remaining Troops", 5, 30, "0", HintText = "Maximum troops remaining on a side before global rout can trigger.", Order = 3, RequireRestart = false)]
+        [SettingPropertyGroup("4. Overwhelm & Rout", GroupOrder = 3)]
         public int GlobalRoutMaxAllies
         {
             get { return _globalRoutMaxAllies; }
             set { if (_globalRoutMaxAllies != value) { _globalRoutMaxAllies = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyInteger("Global Rout Ratio", 2, 8, "0'x'", HintText = "Global enemy-to-ally ratio to trigger full side rout.", Order = 4, RequireRestart = false)]
-        [SettingPropertyGroup("3. Overwhelm & Rout", GroupOrder = 2)]
+        [SettingPropertyInteger("Global Rout: Enemy Ratio", 2, 8, "0'x'", HintText = "Enemy-to-ally ratio required to trigger a global rout.", Order = 4, RequireRestart = false)]
+        [SettingPropertyGroup("4. Overwhelm & Rout", GroupOrder = 3)]
         public int GlobalRoutRatio
         {
             get { return _globalRoutRatio; }
             set { if (_globalRoutRatio != value) { _globalRoutRatio = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyFloatingInteger("Width Match Max Factor", 0.25f, 0.85f, "0.00", HintText = "Max fraction of MaximumWidth AI infantry can stretch to when Width Matching is enabled.", Order = 0, RequireRestart = false)]
-        [SettingPropertyGroup("4. Spacing & Formations", GroupOrder = 3)]
+        [SettingPropertyFloatingInteger("Maximum Infantry Line Width", 0.25f, 0.85f, "0.00", HintText = "Maximum fraction of formation width used while matching enemy infantry.", Order = 0, RequireRestart = false)]
+        [SettingPropertyGroup("5. Formations & Defense", GroupOrder = 4)]
         public float WidthMatchDepthFactor
         {
             get { return _widthMatchDepthFactor; }
             set { if (_widthMatchDepthFactor != value) { _widthMatchDepthFactor = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyFloatingInteger("ShieldWall Trigger: Infantry Dist (m)", 20.0f, 120.0f, "0 'm'", HintText = "AI infantry switches to Shield Wall when enemy infantry is within this distance.", Order = 1, RequireRestart = false)]
-        [SettingPropertyGroup("4. Spacing & Formations", GroupOrder = 3)]
+        [SettingPropertyFloatingInteger("Shield Wall: Infantry Range (m)", 20.0f, 120.0f, "0 'm'", HintText = "Distance at which AI infantry prepares Shield Wall against infantry.", Order = 1, RequireRestart = false)]
+        [SettingPropertyGroup("5. Formations & Defense", GroupOrder = 4)]
         public float ShieldWallInfantryTriggerDist
         {
             get { return _shieldWallInfantryTriggerDist; }
             set { if (_shieldWallInfantryTriggerDist != value) { _shieldWallInfantryTriggerDist = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyFloatingInteger("ShieldWall Trigger: Archer Range (m)", 60.0f, 220.0f, "0 'm'", HintText = "AI infantry also raises Shield Wall when taking missile hits or when enemy archers are within this range.", Order = 2, RequireRestart = false)]
-        [SettingPropertyGroup("4. Spacing & Formations", GroupOrder = 3)]
+        [SettingPropertyFloatingInteger("Shield Wall: Archer Range (m)", 60.0f, 220.0f, "0 'm'", HintText = "Distance at which AI infantry prepares Shield Wall against enemy archers.", Order = 2, RequireRestart = false)]
+        [SettingPropertyGroup("5. Formations & Defense", GroupOrder = 4)]
         public float ShieldWallRangedTriggerDist
         {
             get { return _shieldWallRangedTriggerDist; }
             set { if (_shieldWallRangedTriggerDist != value) { _shieldWallRangedTriggerDist = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyBool("Enable Anti-Charge Wall Superiority", HintText = "Punishes reckless frontal Charge (F1+F3) slamming into a disciplined infantry wall with frontal brace mitigation, counter-strike bonus, knockback, and charge exhaustion morale shock. Flanking sides/rear bypasses the frontal brace!", Order = 0, RequireRestart = false)]
-        [SettingPropertyGroup("5. Anti-Charge Wall Realism", GroupOrder = 4)]
+        [SettingPropertyBool("Enable Anti-Charge Wall", HintText = "Reduces the effectiveness of frontal cavalry charges against a braced infantry wall.", Order = 0, RequireRestart = false)]
+        [SettingPropertyGroup("6. Frontline Tactics", GroupOrder = 5)]
         public bool EnableAntiChargeWall
         {
             get { return _enableAntiChargeWall; }
             set { if (_enableAntiChargeWall != value) { _enableAntiChargeWall = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyInteger("Wall Frontal Brace Mitigation (%)", 0, 50, "0'%'", HintText = "Base melee damage reduced when a reckless Charger hits a braced wall frontally (+5% extra in Shield Wall). Scales down to 0% if the wall is outnumbered 2:1!", Order = 1, RequireRestart = false)]
-        [SettingPropertyGroup("5. Anti-Charge Wall Realism", GroupOrder = 4)]
+        [SettingPropertyInteger("Frontal Charge Damage Reduction (%)", 0, 50, "0'%'", HintText = "Damage reduction for a braced wall hit from the front.", Order = 1, RequireRestart = false)]
+        [SettingPropertyGroup("6. Frontline Tactics", GroupOrder = 5)]
         public int WallFrontalDamageReduction
         {
             get { return _wallFrontalDamageReduction; }
             set { if (_wallFrontalDamageReduction != value) { _wallFrontalDamageReduction = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyInteger("Wall Counter-Strike Bonus (%)", 0, 50, "0'%'", HintText = "Base extra melee damage dealt by a braced wall soldier striking a reckless Charger (+8% extra with spears/polearms). Scales down to 0% if outnumbered 2:1!", Order = 2, RequireRestart = false)]
-        [SettingPropertyGroup("5. Anti-Charge Wall Realism", GroupOrder = 4)]
+        [SettingPropertyInteger("Wall Counter-Strike Bonus (%)", 0, 50, "0'%'", HintText = "Extra damage dealt by braced infantry to a frontal charger.", Order = 2, RequireRestart = false)]
+        [SettingPropertyGroup("6. Frontline Tactics", GroupOrder = 5)]
         public int WallCounterDamageBonus
         {
             get { return _wallCounterDamageBonus; }
             set { if (_wallCounterDamageBonus != value) { _wallCounterDamageBonus = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyInteger("Wall Anti-Charge Knockback (%)", 0, 80, "0'%'", HintText = "Base chance a solid strike from a braced wall knocks back a reckless Charger (+10% with spears/polearms). Scales down when outnumbered!", Order = 3, RequireRestart = false)]
-        [SettingPropertyGroup("5. Anti-Charge Wall Realism", GroupOrder = 4)]
+        [SettingPropertyInteger("Charge Knockback Chance (%)", 0, 80, "0'%'", HintText = "Chance for a braced wall strike to knock back a frontal charger.", Order = 3, RequireRestart = false)]
+        [SettingPropertyGroup("6. Frontline Tactics", GroupOrder = 5)]
         public int WallKnockbackChance
         {
             get { return _wallKnockbackChance; }
             set { if (_wallKnockbackChance != value) { _wallKnockbackChance = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyFloatingInteger("Charge Exhaustion Morale Drain", 0.0f, 4.0f, "0.0", HintText = "Gentle morale wear per 0.5s on reckless Chargers grinding against a braced wall (capped at Wavering floor so they fight and bleed instead of instant-routing).", Order = 4, RequireRestart = false)]
-        [SettingPropertyGroup("5. Anti-Charge Wall Realism", GroupOrder = 4)]
+        [SettingPropertyFloatingInteger("Charge Exhaustion Morale Drain", 0.0f, 4.0f, "0.0", HintText = "Morale drain on chargers stalled against a braced wall.", Order = 4, RequireRestart = false)]
+        [SettingPropertyGroup("6. Frontline Tactics", GroupOrder = 5)]
         public float ChargeExhaustionMoraleShock
         {
             get { return _chargeExhaustionMoraleShock; }
             set { if (_chargeExhaustionMoraleShock != value) { _chargeExhaustionMoraleShock = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyBool("AI Wall Anti-Wrap Width Brace", HintText = "When an enemy infantry mob charges within 45m, AI Shield Walls smoothly widen (keeping >= 2 ranks deep) to block wrap-around flanking.", Order = 5, RequireRestart = false)]
-        [SettingPropertyGroup("5. Anti-Charge Wall Realism", GroupOrder = 4)]
+        [SettingPropertyBool("Brace Against Infantry Flanks", HintText = "AI Shield Walls widen against nearby infantry while keeping multiple ranks.", Order = 3, RequireRestart = false)]
+        [SettingPropertyGroup("5. Formations & Defense", GroupOrder = 4)]
         public bool EnableAntiWrapWidthBrace
         {
             get { return _enableAntiWrapWidthBrace; }
             set { if (_enableAntiWrapWidthBrace != value) { _enableAntiWrapWidthBrace = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyBool("Organic Waving Frontline in Clash", HintText = "Once walls engage in melee, lets the frontline organically bend, wave, and curve around pockets/flanks (within a tight leash) instead of forcing a rigid straight ruler that crosses into an X.", Order = 6, RequireRestart = false)]
-        [SettingPropertyGroup("5. Anti-Charge Wall Realism", GroupOrder = 4)]
+        [SettingPropertyBool("Organic Frontline Movement", HintText = "Allows the engaged frontline to bend around local gaps and flanks.", Order = 4, RequireRestart = false)]
+        [SettingPropertyGroup("5. Formations & Defense", GroupOrder = 4)]
         public bool EnableOrganicWaveFrontline
         {
             get { return _enableOrganicWaveFrontline; }
             set { if (_enableOrganicWaveFrontline != value) { _enableOrganicWaveFrontline = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyBool("Outnumbered AI: Refuse FallBack Bait", HintText = "When AI infantry is at a clear power disadvantage (fewer/weaker troops), it refuses to blindly chase a superior enemy who uses FallBack to bait them — holding ground in Shield Wall instead (unless forced by missile fire). When AI has the advantage, it presses live with zero hesitation!", Order = 7, RequireRestart = false)]
-        [SettingPropertyGroup("5. Anti-Charge Wall Realism", GroupOrder = 4)]
+        [SettingPropertyBool("Outnumbered AI Holds Against Bait", HintText = "Prevents clearly weaker AI infantry from chasing a retreating enemy unless under missile fire.", Order = 5, RequireRestart = false)]
+        [SettingPropertyGroup("6. Frontline Tactics", GroupOrder = 5)]
         public bool EnableDisadvantageAntiBait
         {
             get { return _enableDisadvantageAntiBait; }
             set { if (_enableDisadvantageAntiBait != value) { _enableDisadvantageAntiBait = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyBool("AI Orderly Tactical Withdrawal", HintText = "AI infantry pulls back ~16-20m in Shield Wall to safer/higher ground or nearby allies if flanked or losing the kill-trade badly (e.g. 15 losses vs 5 kills). Strictly capped (28s cooldown, max 2x) so they never kite to the map edge.", Order = 8, RequireRestart = false)]
-        [SettingPropertyGroup("5. Anti-Charge Wall Realism", GroupOrder = 4)]
+        [SettingPropertyBool("AI Tactical Withdrawal", HintText = "Allows limited withdrawals when infantry is flanked or losing heavily.", Order = 6, RequireRestart = false)]
+        [SettingPropertyGroup("6. Frontline Tactics", GroupOrder = 5)]
         public bool EnableTacticalWithdrawal
         {
             get { return _enableTacticalWithdrawal; }
             set { if (_enableTacticalWithdrawal != value) { _enableTacticalWithdrawal = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyBool("Enable Skirmish Toggle Button (Order Menu)", HintText = "Adds an ON/OFF Skirmish button right next to Fire at Will in the battle order menu for shoot-and-scoot kiting.", Order = 0, RequireRestart = false)]
-        [SettingPropertyGroup("6. Skirmish & Archer Realism", GroupOrder = 5)]
+        [SettingPropertyBool("Show Skirmish Order Button", HintText = "Adds a Skirmish toggle beside Fire at Will in battle orders.", Order = 0, RequireRestart = false)]
+        [SettingPropertyGroup("7. Archers & Skirmish", GroupOrder = 6)]
         public bool EnableSkirmishOrderButton
         {
             get { return _enableSkirmishOrderButton; }
             set { if (_enableSkirmishOrderButton != value) { _enableSkirmishOrderButton = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyBool("AI Archers: Auto-Skirmish Kiting", HintText = "AI archer/crossbow formations automatically keep safe distance (default 100m vs infantry, 150m vs cavalry) while they still have ammo.", Order = 1, RequireRestart = false)]
-        [SettingPropertyGroup("6. Skirmish & Archer Realism", GroupOrder = 5)]
+        [SettingPropertyBool("AI Archer Auto-Skirmish", HintText = "AI ranged formations maintain distance while they have ammunition.", Order = 1, RequireRestart = false)]
+        [SettingPropertyGroup("7. Archers & Skirmish", GroupOrder = 6)]
         public bool EnableAIArcherAutoSkirmish
         {
             get { return _enableAIArcherAutoSkirmish; }
             set { if (_enableAIArcherAutoSkirmish != value) { _enableAIArcherAutoSkirmish = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyBool("Infantry: Auto-Skirmish Until Out of Projectiles", HintText = "Infantry formations carrying thrown weapons (javelins/axes/etc.) start with Skirmish ON so they deplete their projectiles before advancing into melee, and automatically turn Skirmish OFF when empty.", Order = 2, RequireRestart = false)]
-        [SettingPropertyGroup("6. Skirmish & Archer Realism", GroupOrder = 5)]
+        [SettingPropertyBool("Infantry Auto-Skirmish", HintText = "Infantry with throwing weapons skirmish until their ammunition runs out.", Order = 2, RequireRestart = false)]
+        [SettingPropertyGroup("7. Archers & Skirmish", GroupOrder = 6)]
         public bool EnableInfantryAutoSkirmish
         {
             get { return _enableInfantryAutoSkirmish; }
             set { if (_enableInfantryAutoSkirmish != value) { _enableInfantryAutoSkirmish = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyDropdown("Archer Skirmish Distance", HintText = "Controls how close enemies can get before skirmishing archers shoot-and-scoot away. Default: Close (35m vs infantry, 60m vs cavalry).", Order = 3, RequireRestart = false)]
-        [SettingPropertyGroup("6. Skirmish & Archer Realism", GroupOrder = 5)]
+        [SettingPropertyDropdown("Archer Retreat Distance", HintText = "Sets the distance archers keep from infantry and cavalry.", Order = 3, RequireRestart = false)]
+        [SettingPropertyGroup("7. Archers & Skirmish", GroupOrder = 6)]
         public Dropdown<string> ArcherSkirmishDistanceMode
         {
             get { return _archerSkirmishDistanceMode; }

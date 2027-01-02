@@ -1,0 +1,191 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Reflection;
+using TaleWorlds.Core;
+using TaleWorlds.Engine;
+using TaleWorlds.Library;
+using TaleWorlds.MountAndBlade;
+
+namespace SolidWallCohesion
+{
+    internal static class CombatSpacingFeature
+    {
+        private static readonly ConcurrentDictionary<Formation, float> CachedCombatGaps =
+            new ConcurrentDictionary<Formation, float>();
+        private static readonly ConcurrentDictionary<Formation, float> CachedFormationThrowRanges =
+            new ConcurrentDictionary<Formation, float>();
+
+        internal static float GetCachedFormationCombatGap(Formation form)
+        {
+            float cached;
+            return form != null && CachedCombatGaps.TryGetValue(form, out cached) ? cached : 0.90f;
+        }
+
+        internal static float GetCachedFormationThrowRange(Formation form)
+        {
+            float cached;
+            return form != null && CachedFormationThrowRanges.TryGetValue(form, out cached) ? cached : 18.0f;
+        }
+
+        internal static void Reset()
+        {
+            CachedCombatGaps.Clear();
+            CachedFormationThrowRanges.Clear();
+        }
+
+        internal static void Refresh(Mission mission)
+        {
+            var teams = mission != null ? mission.Teams : null;
+            if (teams == null)
+            {
+                return;
+            }
+
+            for (int t = 0; t < teams.Count; t++)
+            {
+                Team team = teams[t];
+                if (team == null || !team.IsValid || team.FormationsIncludingEmpty == null)
+                {
+                    continue;
+                }
+
+                var forms = team.FormationsIncludingEmpty;
+                for (int f = 0; f < forms.Count; f++)
+                {
+                    Formation form = forms[f];
+                    if (form == null || form.CountOfUnits <= 0 || form.QuerySystem == null || !form.QuerySystem.IsInfantryFormation)
+                    {
+                        continue;
+                    }
+
+                    // Keep FallBack formations facing the enemy cleanly
+                    if (FormationFeatureHelpers.GetMovementOrderEnum(form) == MovementOrder.MovementOrderEnum.FallBack)
+                    {
+                        form.SetFacingOrder(FacingOrder.FacingOrderLookAtEnemy);
+                    }
+
+                    float gap = ComputeFormationWeaponGapMainThread(form);
+                    CachedCombatGaps[form] = gap;
+                    CachedFormationThrowRanges[form] = BehaviorSolidWallInfantry.ComputeFormationDynamicThrowRange(form);
+                }
+            }
+        }
+
+        private static float ComputeFormationWeaponGapMainThread(Formation form)
+        {
+            var units = form.UnitsWithoutLooseDetachedOnes;
+            if (units == null || units.Count == 0)
+            {
+                return 0.90f;
+            }
+
+            // Prefer sampling active infantrymen in Rank 0-1 (front line only!) so back-rank shieldless/short-melee
+            // troops sorted to the rear never pull the entire Shield Wall into kissing range.
+            // Falls back to all sampled units if fewer than 3 front-rank soldiers are found.
+            LineFormation line = form.Arrangement as LineFormation;
+            bool filterFrontRanks = line != null && line.RankCount >= 2;
+            List<float> frontDists = new List<float>(48);
+            List<float> allDists = new List<float>(64);
+            int step = Math.Max(1, units.Count / 64);
+            for (int i = 0; i < units.Count; i += step)
+            {
+                Agent a = units[i] as Agent;
+                if (a == null || !a.IsActive() || !a.IsHuman || a.HasMount)
+                {
+                    continue;
+                }
+
+                float effectiveDist = 0f;
+                MissionWeapon wielded = a.WieldedWeapon;
+                if (!wielded.IsEmpty && wielded.CurrentUsageItem != null &&
+                    wielded.CurrentUsageItem.IsMeleeWeapon &&
+                    !wielded.CurrentUsageItem.IsShield &&
+                    !wielded.CurrentUsageItem.IsRangedWeapon &&
+                    wielded.CurrentUsageItem.WeaponLength > 0)
+                {
+                    WeaponComponentData wd = wielded.CurrentUsageItem;
+                    float realLen = wd.GetRealWeaponLength();
+                    if (realLen <= 0.05f) realLen = wd.WeaponLength / 100.0f;
+                    effectiveDist = (wd.SweetSpotReach > 0.25f && wd.SweetSpotReach <= realLen) ? wd.SweetSpotReach : (realLen * 0.75f);
+                }
+                else
+                {
+                    float realLen = GetLongestPureMeleeReachMeters(a);
+                    effectiveDist = realLen * 0.75f;
+                }
+
+                if (effectiveDist < 0.50f) effectiveDist = 0.50f;
+                if (effectiveDist > 2.50f) effectiveDist = 2.50f;
+                allDists.Add(effectiveDist);
+
+                if (filterFrontRanks && ((IFormationUnit)a).FormationRankIndex <= 1)
+                {
+                    frontDists.Add(effectiveDist);
+                }
+            }
+
+            List<float> strikeDists = (filterFrontRanks && frontDists.Count >= 3) ? frontDists : allDists;
+            if (strikeDists.Count == 0)
+            {
+                return 0.90f;
+            }
+
+            strikeDists.Sort();
+            int p20Index = (int)(strikeDists.Count * 0.20f);
+            if (p20Index < 0) p20Index = 0;
+            if (p20Index >= strikeDists.Count) p20Index = strikeDists.Count - 1;
+            return strikeDists[p20Index];
+        }
+
+        private static float GetLongestPureMeleeReachMeters(Agent agent)
+        {
+            if (agent == null)
+            {
+                return 0.95f;
+            }
+
+            float bestLen = 0f;
+            if (agent.Equipment != null)
+            {
+                for (int s = (int)EquipmentIndex.Weapon0; s <= (int)EquipmentIndex.Weapon3; s++)
+                {
+                    MissionWeapon w = agent.Equipment[(EquipmentIndex)s];
+                    if (w.IsEmpty || w.Item == null || w.CurrentUsageItem == null)
+                    {
+                        continue;
+                    }
+                    if (InfantryFeatureHelpers.IsRangedThrowableOrBannerItem(w.Item))
+                    {
+                        continue;
+                    }
+                    WeaponComponentData wd = w.CurrentUsageItem;
+                    if (wd.IsMeleeWeapon && !wd.IsShield && !wd.IsRangedWeapon && wd.WeaponLength > 0)
+                    {
+                        float realLen = wd.GetRealWeaponLength();
+                        if (realLen <= 0.05f) realLen = wd.WeaponLength / 100.0f;
+                        if (realLen > bestLen)
+                        {
+                            bestLen = realLen;
+                        }
+                    }
+                }
+            }
+
+            if (bestLen > 0f)
+            {
+                return bestLen;
+            }
+
+            MissionWeapon wielded = agent.WieldedWeapon;
+            if (!wielded.IsEmpty && wielded.CurrentUsageItem != null && wielded.CurrentUsageItem.IsMeleeWeapon && wielded.CurrentUsageItem.WeaponLength > 0)
+            {
+                float realLen = wielded.CurrentUsageItem.GetRealWeaponLength();
+                return realLen > 0.05f ? realLen : (wielded.CurrentUsageItem.WeaponLength / 100.0f);
+            }
+
+            return 0.95f;
+        }
+
+    }
+}

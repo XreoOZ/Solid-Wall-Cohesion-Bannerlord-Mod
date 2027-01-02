@@ -111,7 +111,7 @@ namespace SolidWallCohesion
             _skirmishActiveSince = -999f;
             _skirmishLastAmmoCount = -1;
             _yieldMovementToSkirmish = false;
-            SolidWallCohesionBehavior.SetFormationWithdrawing(Formation, false);
+            FormationState.SetFormationWithdrawing(Formation, false);
             _stateStartTime = Mission.Current != null ? Mission.Current.CurrentTime : 0f;
             CalculateCurrentOrder();
             Formation.SetMovementOrder(CurrentOrder);
@@ -137,7 +137,7 @@ namespace SolidWallCohesion
             _skirmishActiveSince = -999f;
             _skirmishLastAmmoCount = -1;
             _yieldMovementToSkirmish = false;
-            SolidWallCohesionBehavior.SetFormationWithdrawing(Formation, false);
+            FormationState.SetFormationWithdrawing(Formation, false);
         }
 
         protected override float GetAiWeight()
@@ -214,7 +214,7 @@ namespace SolidWallCohesion
                     Formation.SetFiringOrder(FiringOrder.FiringOrderFireAtWill);
                     ReleaseShieldForThrowers(Formation);
                 }
-                else if (SolidWallCohesionBehavior.ShouldOpenPassageForArchers(Formation) &&
+                else if (FormationState.ShouldOpenPassageForArchers(Formation) &&
                          !_clashAnchored &&
                          !Formation.QuerySystem.IsUnderCavalryChargeFromFront)
                 {
@@ -261,7 +261,7 @@ namespace SolidWallCohesion
             }
 
             // NEVER reshuffle formation width mid-melee (reshuffling slots during clash causes sideways scissor crossing!)
-            if (_clashAnchored || (now - SolidWallCohesionBehavior.GetLastFormationMeleeContactTime(form)) <= 5.0f)
+            if (_clashAnchored || (now - FormationState.GetLastFormationMeleeContactTime(form)) <= 5.0f)
             {
                 return;
             }
@@ -304,7 +304,7 @@ namespace SolidWallCohesion
                     enemy.CountOfUnits >= 10 &&
                     enemy.QuerySystem != null &&
                     enemy.QuerySystem.IsInfantryFormation &&
-                    SolidWallCohesionBehavior.IsFormationCharging(enemy))
+                    FormationState.IsFormationCharging(enemy))
                 {
                     float distSq = form.CachedAveragePosition.DistanceSquared(enemy.CachedAveragePosition);
                     if (distSq <= 45.0f * 45.0f)
@@ -364,13 +364,13 @@ namespace SolidWallCohesion
                 return;
             }
 
-            float combatGap = SolidWallCohesionBehavior.GetCachedFormationCombatGap(Formation);
+            float combatGap = CombatSpacingFeature.GetCachedFormationCombatGap(Formation);
             if (!EnableCombatSpacing)
             {
                 combatGap = 1.15f;
             }
 
-            bool underMissileThreat = SolidWallCohesionBehavior.IsFormationUnderMissileThreat(Formation, now) ||
+            bool underMissileThreat = FormationState.IsFormationUnderMissileThreat(Formation, now) ||
                                       Formation.QuerySystem.IsUnderRangedAttack ||
                                       Formation.QuerySystem.HasRecentlyTakenRangedDamage ||
                                       IsEnemyRangedWithin(Formation, ShieldWallRangedTriggerDist);
@@ -392,24 +392,24 @@ namespace SolidWallCohesion
             // actual melee engagement, or 5.0s zero-throw timeout (breaks Inf-vs-Inf deadlock!).
             // Remaining throwers can STILL throw inside Shield Wall afterward!
             // =================================================================
-            if (SolidWallCohesionBehavior.IsFormationSkirmishing(Formation))
+            if (FormationState.IsFormationSkirmishing(Formation))
             {
                 int skWithAmmo, skSampled, skTotalAmmo;
                 CountThrownAmmo(Formation, out skWithAmmo, out skSampled, out skTotalAmmo);
                 bool hasRemaining = skSampled > 0 && skWithAmmo > 0 && (skWithAmmo * 100 >= skSampled * 50);
-                bool enemyChargingClose = SolidWallCohesionBehavior.IsFormationCharging(target) && edgeGap <= 22.0f;
-                if (!hasRemaining || enemyChargingClose || edgeGap <= 10.0f || SolidWallCohesionBehavior.IsFormationEngagedInMelee(Formation, now))
+                bool enemyChargingClose = FormationState.IsFormationCharging(target) && edgeGap <= 22.0f;
+                if (!hasRemaining || enemyChargingClose || edgeGap <= 10.0f || FormationState.IsFormationEngagedInMelee(Formation, now))
                 {
                     _skirmishActiveSince = -999f;
                     _skirmishLastAmmoCount = -1;
-                    SolidWallCohesionBehavior.SetFormationSkirmishing(Formation, false);
+                    FormationState.SetFormationSkirmishing(Formation, false);
                 }
                 else
                 {
-                    float throwRange = SolidWallCohesionBehavior.GetCachedFormationThrowRange(Formation);
+                    float throwRange = CombatSpacingFeature.GetCachedFormationThrowRange(Formation);
                     // Break Infantry-vs-Infantry Skirmish deadlock: Attacker or advantaged side closes to 0.75 * throwRange
-                    if (SolidWallCohesionBehavior.IsFormationSkirmishing(target) &&
-                        (Formation.Team.Side == BattleSideEnum.Attacker || SolidWallCohesionBehavior.GetFormationPowerAdvantageRatio(Formation) >= 1.0f))
+                    if (FormationState.IsFormationSkirmishing(target) &&
+                        (Formation.Team.Side == BattleSideEnum.Attacker || FormationState.GetFormationPowerAdvantageRatio(Formation) >= 1.0f))
                     {
                         throwRange *= 0.75f;
                     }
@@ -441,7 +441,7 @@ namespace SolidWallCohesion
                     {
                         _skirmishActiveSince = -999f;
                         _skirmishLastAmmoCount = -1;
-                        SolidWallCohesionBehavior.SetFormationSkirmishing(Formation, false);
+                        FormationState.SetFormationSkirmishing(Formation, false);
                     }
                     else
                     {
@@ -470,7 +470,7 @@ namespace SolidWallCohesion
             if (_state == WallState.TacticalWithdraw)
             {
                 _isHoldingShieldWall = true;
-                SolidWallCohesionBehavior.SetFormationWithdrawing(Formation, true);
+                FormationState.SetFormationWithdrawing(Formation, true);
 
                 bool timedOut = (now - _withdrawStartTime) >= WithdrawMaxDurationSeconds;
                 bool invalidTarget = !_withdrawTargetPos.IsValid;
@@ -479,7 +479,7 @@ namespace SolidWallCohesion
                 if (timedOut || invalidTarget || arrived)
                 {
                     _lastWithdrawEndTime = now;
-                    SolidWallCohesionBehavior.SetFormationWithdrawing(Formation, false);
+                    FormationState.SetFormationWithdrawing(Formation, false);
                     TransitionTo(WallState.Reform, now, myCenter);
                 }
                 else
@@ -495,7 +495,7 @@ namespace SolidWallCohesion
             // Only anchor once melee hits have ACTUALLY landed (recentMeleeHit) AND soldiers are within 1.65m!
             // Unlocks cleanly when contact drops for >= 1.5s or gap widens past combatGap + 1.2m.
             // =================================================================
-            bool recentMeleeHit = (now - SolidWallCohesionBehavior.GetLastFormationMeleeContactTime(Formation)) <= 2.5f;
+            bool recentMeleeHit = (now - FormationState.GetLastFormationMeleeContactTime(Formation)) <= 2.5f;
             bool hasPhysicalMeleeContact = recentMeleeHit && HasActiveFrontlineContact(Formation, 1.65f);
             if (hasPhysicalMeleeContact)
             {
@@ -531,7 +531,7 @@ namespace SolidWallCohesion
             {
                 int recentKills;
                 int recentLosses;
-                SolidWallCohesionBehavior.GetFormationRecentKillLoss(Formation, now, 15.0f, out recentKills, out recentLosses);
+                FormationState.GetFormationRecentKillLoss(Formation, now, 15.0f, out recentKills, out recentLosses);
 
                 Vec2 wallRefFacing = _lastCommittedFacing.IsValid
                     ? _lastCommittedFacing
@@ -552,7 +552,7 @@ namespace SolidWallCohesion
                         _withdrawTargetPos = withdrawPos;
                         _state = WallState.TacticalWithdraw;
                         _isHoldingShieldWall = true;
-                        SolidWallCohesionBehavior.SetFormationWithdrawing(Formation, true);
+                        FormationState.SetFormationWithdrawing(Formation, true);
                         CurrentOrder = MovementOrder.MovementOrderMove(_withdrawTargetPos);
                         CurrentFacingOrder = FacingOrder.FacingOrderLookAtDirection(dirToEnemy);
                         return;
@@ -638,7 +638,7 @@ namespace SolidWallCohesion
                 !_volleyCompleted &&
                 IsSignificantTarget(target) &&
                 edgeGap >= VolleyEnterEdgeMin &&
-                edgeGap <= SolidWallCohesionBehavior.GetCachedFormationThrowRange(Formation))
+                edgeGap <= CombatSpacingFeature.GetCachedFormationThrowRange(Formation))
             {
                 int withAmmo, sampled, totalAmmo;
                 CountThrownAmmo(Formation, out withAmmo, out sampled, out totalAmmo);
@@ -760,9 +760,9 @@ namespace SolidWallCohesion
 
             // Detect if the opposing formation is genuinely backing away (e.g. FallBack baiting or kiting)
             float enemyAwaySpeed = Vec2.DotProduct(target.CachedCurrentVelocity, wallFacing);
-            float allyAdvantageRatio = SolidWallCohesionBehavior.GetFormationPowerAdvantageRatio(Formation);
+            float allyAdvantageRatio = FormationState.GetFormationPowerAdvantageRatio(Formation);
             bool atClearDisadvantage = EnableDisadvantageAntiBait && allyAdvantageRatio < 0.80f;
-            bool takingActualMissileFire = SolidWallCohesionBehavior.IsFormationUnderMissileThreat(Formation, now) ||
+            bool takingActualMissileFire = FormationState.IsFormationUnderMissileThreat(Formation, now) ||
                                            Formation.QuerySystem.HasRecentlyTakenRangedDamage;
 
             // OUTNUMBERED / WEAKER AI ANTI-BAIT DISCIPLINE:
@@ -789,16 +789,17 @@ namespace SolidWallCohesion
 
             // SELF-CORRECTING ANTI-STALEMATE PRESSURE (fixes short-weapon vs long-spear deadlocks!):
             // Tracks when THIS formation actually LANDED melee hits (NOT when enemy long spears poked us!).
-            // If standing face-to-face for >= 1.2s without landing a hit, press closer step by step (down to 0.35m)
-            // so short-weapon soldiers push inside enemy pike/spear reach and fight back!
+            // If standing face-to-face without landing a hit, press sooner when equal or stronger
+            // so short-weapon soldiers close the gap and fight back.
             float effectiveCombatGap = combatGap;
             if (_engageHoldStartTime > 0f && trueFrontGap <= combatGap + 2.0f)
             {
-                float lastAttack = SolidWallCohesionBehavior.GetLastFormationMeleeAttackTime(Formation);
+                float lastAttack = FormationState.GetLastFormationMeleeAttackTime(Formation);
                 float drySeconds = now - Math.Max(_engageHoldStartTime, lastAttack);
-                if (drySeconds >= 1.2f)
+                float stalemateDelay = allyAdvantageRatio >= 1.0f ? 0.35f : 1.2f;
+                if (drySeconds >= stalemateDelay)
                 {
-                    float tighten = (drySeconds - 1.0f) * 0.35f;
+                    float tighten = (drySeconds - stalemateDelay + 1.0f) * 0.35f;
                     effectiveCombatGap = Math.Max(0.35f, combatGap - tighten);
                 }
             }
@@ -845,7 +846,7 @@ namespace SolidWallCohesion
                 // When blades are locked in active clash with Organic Wave ON, freeze rigid rectangle rotation
                 // so wings naturally curve/wave around contact instead of twisting the whole line into an X!
                 bool inActiveClash = EnableOrganicWaveFrontline &&
-                                     (now - SolidWallCohesionBehavior.GetLastFormationMeleeContactTime(Formation)) <= 4.0f;
+                                     (now - FormationState.GetLastFormationMeleeContactTime(Formation)) <= 4.0f;
                 if (inActiveClash && _lastCommittedFacing.IsValid)
                 {
                     CurrentFacingOrder = FacingOrder.FacingOrderLookAtDirection(_lastCommittedFacing);
@@ -882,7 +883,7 @@ namespace SolidWallCohesion
 
         private bool TryApplyArcherScreenOrder(Formation target, Vec2 myCenter, Vec2 dirToEnemy, float edgeGap, float centerDist)
         {
-            SolidWallCohesionBehavior.ArcherScreenPhase phase = SolidWallCohesionBehavior.GetTeamArcherPhase(Formation.Team);
+            SolidWallCohesionBehavior.ArcherScreenPhase phase = FormationState.GetTeamArcherPhase(Formation.Team);
             bool activePassOrVolley = phase == SolidWallCohesionBehavior.ArcherScreenPhase.PassThroughForward ||
                                       phase == SolidWallCohesionBehavior.ArcherScreenPhase.VolleyInFront ||
                                       phase == SolidWallCohesionBehavior.ArcherScreenPhase.PassThroughRetreat;
@@ -899,8 +900,8 @@ namespace SolidWallCohesion
 
             if (edgeGap <= 36.0f ||
                 edgeGap > 135.0f ||
-                SolidWallCohesionBehavior.IsFormationCharging(target) ||
-                !SolidWallCohesionBehavior.ShouldInfantryScreenForArchers(Formation))
+                FormationState.IsFormationCharging(target) ||
+                !FormationState.ShouldInfantryScreenForArchers(Formation))
             {
                 return false;
             }
@@ -1012,7 +1013,7 @@ namespace SolidWallCohesion
             }
 
             // SCENARIO 2: COVER MAIN ALLY WITHDRAWAL (rear-flank Shield Wall screen)
-            if (SolidWallCohesionBehavior.IsFormationWithdrawing(mainAlly))
+            if (FormationState.IsFormationWithdrawing(mainAlly))
             {
                 _state = WallState.EngageLine;
                 _isHoldingShieldWall = true;
@@ -1021,7 +1022,7 @@ namespace SolidWallCohesion
                 return;
             }
 
-            float allyAdvantageRatio = SolidWallCohesionBehavior.GetFormationPowerAdvantageRatio(mainAlly);
+            float allyAdvantageRatio = FormationState.GetFormationPowerAdvantageRatio(mainAlly);
             bool isDisadvantaged = allyAdvantageRatio < 0.85f || enemy.Width > mainAlly.Width * 1.35f;
 
             // SCENARIO 3: DISADVANTAGE REFUSED FLANK (angled ~25 deg outward in Shield Wall; never suicides!)
