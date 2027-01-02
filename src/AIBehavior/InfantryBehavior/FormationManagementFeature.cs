@@ -121,9 +121,7 @@ namespace SolidWallCohesion
 
                     // NEVER reshuffle formation width during active melee clash (prevents sideways scissor crossing!)
 
-                    float advantageRatio;
-                    bool isAdvantaged = FormationState.TryGetFormationPowerAdvantageRatio(form, out advantageRatio) &&
-                                        advantageRatio >= 1.0f;
+                    bool isAdvantaged = FormationAdvantageSystem.IsAdvantaged(form);
                     if (!isAdvantaged && form.CountOfUnits > opposingCount * 1.10f && form.Width >= opposingInfantryWidth)
                     {
                         continue;

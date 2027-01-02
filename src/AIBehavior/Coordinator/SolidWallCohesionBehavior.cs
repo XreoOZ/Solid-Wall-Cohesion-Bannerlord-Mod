@@ -72,10 +72,6 @@ namespace SolidWallCohesion
             new ConcurrentDictionary<int, byte>();
         internal static readonly ConcurrentDictionary<int, byte> AgentsBoggedOnWall =
             new ConcurrentDictionary<int, byte>();
-        internal static readonly ConcurrentDictionary<Formation, float> FormationWallBraceStrength =
-            new ConcurrentDictionary<Formation, float>();
-        internal static readonly ConcurrentDictionary<Formation, float> FormationAllyToEnemyPowerRatio =
-            new ConcurrentDictionary<Formation, float>();
         // bit 0x80 = interior (shoulder-supported); low bits = rear supporter count (0..2)
         internal static readonly ConcurrentDictionary<int, byte> AgentWallSupport =
             new ConcurrentDictionary<int, byte>();
@@ -489,8 +485,7 @@ namespace SolidWallCohesion
             AgentWallStatus.Clear();
             AgentsBoggedOnWall.Clear();
             AgentWallSupport.Clear();
-            FormationWallBraceStrength.Clear();
-            FormationAllyToEnemyPowerRatio.Clear();
+            FormationAdvantageSystem.Clear();
             WithdrawingFormations.Clear();
             SkirmishingFormations.Clear();
             SkirmishStartedWithAmmo.Clear();
@@ -952,7 +947,7 @@ namespace SolidWallCohesion
             {
                 float lastAttack = GetLastFormationMeleeAttackTime(form);
                 float drySeconds = now - Math.Max(holdStart, lastAttack);
-                if (drySeconds >= 1.2f)
+                if (drySeconds >= FormationAdvantageSystem.GetNoHitAdvanceDelay(form))
                 {
                     effectiveCombatGap = 0.35f;
                 }

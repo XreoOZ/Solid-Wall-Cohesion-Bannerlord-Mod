@@ -479,36 +479,7 @@ namespace SolidWallCohesion
 
         internal static float GetFormationWallBraceStrength(Formation form)
         {
-            if (form == null)
-            {
-                return 0f;
-            }
-            float val;
-            return FormationWallBraceStrength.TryGetValue(form, out val) ? val : 0f;
-        }
-
-        /// <summary>
-        /// Returns local FriendlyMeleePower / EnemyMeleePower for this formation (width-aware for 20v20 up to 1000-man battles).
-        /// >= 1.0 means this formation has equal or superior power; &lt; 0.80 means clear tactical disadvantage.
-        /// </summary>
-        internal static float GetFormationPowerAdvantageRatio(Formation form)
-        {
-            if (form == null)
-            {
-                return 1.0f;
-            }
-            float val;
-            return FormationAllyToEnemyPowerRatio.TryGetValue(form, out val) ? val : 1.0f;
-        }
-
-        internal static bool TryGetFormationPowerAdvantageRatio(Formation form, out float ratio)
-        {
-            if (form == null)
-            {
-                ratio = 0f;
-                return false;
-            }
-            return FormationAllyToEnemyPowerRatio.TryGetValue(form, out ratio);
+            return FormationAdvantageSystem.GetWallBraceStrength(form);
         }
 
         internal static bool IsFormationCharging(Formation form)

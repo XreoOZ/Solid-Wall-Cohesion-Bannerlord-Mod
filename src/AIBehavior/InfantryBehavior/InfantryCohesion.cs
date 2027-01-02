@@ -41,7 +41,7 @@ namespace SolidWallCohesion
             ComputeFormationMainClusters(mission, nearbyBuffer, formationAnchors, supportRadius);
             if (isField)
             {
-                RefreshFormationWallBraceStrength(mission, enableAntiChargeWall);
+                FormationAdvantageSystem.UpdateLocalPowerModel(mission, enableAntiChargeWall);
             }
 
             float allySum = 0f;
@@ -401,104 +401,6 @@ namespace SolidWallCohesion
             }
 
             return count;
-        }
-
-        private static void RefreshFormationWallBraceStrength(Mission mission, bool enableAntiChargeWall)
-        {
-            var teams = mission != null ? mission.Teams : null;
-            if (teams == null)
-            {
-                return;
-            }
-
-            for (int t = 0; t < teams.Count; t++)
-            {
-                Team team = teams[t];
-                if (team == null || !team.IsValid || team.FormationsIncludingEmpty == null)
-                {
-                    continue;
-                }
-
-                var forms = team.FormationsIncludingEmpty;
-                for (int f = 0; f < forms.Count; f++)
-                {
-                    Formation form = forms[f];
-                    if (form == null || form.QuerySystem == null || !form.QuerySystem.IsInfantryFormation)
-                    {
-                        continue;
-                    }
-
-                    int myCount = form.CountOfUnits;
-
-                    // 1. Thin-wall size scaling: 10..19 men scales gently; 20+ men = full depth
-                    float sizeScale = myCount < 10 ? 0f : (myCount >= 20 ? 1.0f : Math.Max(0.25f, (myCount - 6.0f) / 14.0f));
-
-                    // 2. Width-Aware Power-Weighted Scaling (Count x Troop Quality / Level via FormationMeleeFightingPower):
-                    //    Dynamically expands scan radius by formation widths so it works seamlessly from 20v20 up to 500v500+ grand battles!
-                    Vec2 myPos = form.CachedAveragePosition;
-                    float myW = Math.Max(0f, form.Width);
-                    float friendlyPower = 0f;
-                    float enemyPower = 0f;
-
-                    for (int ot = 0; ot < teams.Count; ot++)
-                    {
-                        Team otherTeam = teams[ot];
-                        if (otherTeam == null || !otherTeam.IsValid || otherTeam.FormationsIncludingEmpty == null)
-                        {
-                            continue;
-                        }
-
-                        bool isAlly = otherTeam.Side == team.Side;
-                        float baseDist = isAlly ? 35.0f : 48.0f;
-                        var oForms = otherTeam.FormationsIncludingEmpty;
-                        for (int of = 0; of < oForms.Count; of++)
-                        {
-                            Formation oform = oForms[of];
-                            if (oform == null || oform.CountOfUnits <= 0 || oform.QuerySystem == null || !oform.QuerySystem.IsInfantryFormation)
-                            {
-                                continue;
-                            }
-                            float dynDist = baseDist + (myW + Math.Max(0f, oform.Width)) * 0.35f;
-                            if (myPos.DistanceSquared(oform.CachedAveragePosition) <= dynDist * dynDist)
-                            {
-                                float fp = oform.QuerySystem.FormationMeleeFightingPower;
-                                if (fp <= 0.1f) fp = oform.QuerySystem.FormationPower;
-                                if (fp <= 0.1f) fp = oform.CountOfUnits;
-
-                                if (isAlly) friendlyPower += fp;
-                                else enemyPower += fp;
-                            }
-                        }
-                    }
-
-                    float ownPower = form.QuerySystem.FormationMeleeFightingPower;
-                    if (ownPower <= 0.1f) ownPower = form.QuerySystem.FormationPower;
-                    if (ownPower <= 0.1f) ownPower = myCount;
-                    if (friendlyPower < ownPower) friendlyPower = ownPower;
-
-                    // Store Ally/Enemy advantage ratio for AI anti-bait hesitation (e.g. < 0.80 = outnumbered/weaker)
-                    FormationAllyToEnemyPowerRatio[form] = enemyPower > 0.1f ? (friendlyPower / enemyPower) : 2.0f;
-
-                    float powerRatio = enemyPower / Math.Max(1.0f, friendlyPower);
-
-                    float pressureScale;
-                    if (powerRatio <= 1.25f)
-                    {
-                        pressureScale = 1.0f;
-                    }
-                    else if (powerRatio >= 2.75f)
-                    {
-                        pressureScale = 0.25f;
-                    }
-                    else
-                    {
-                        // Smooth linear taper from 1.00 (at 1.25x power) down to 0.25 (at 2.75x power)
-                        pressureScale = 1.0f - 0.75f * ((powerRatio - 1.25f) / 1.50f);
-                    }
-
-                    FormationWallBraceStrength[form] = enableAntiChargeWall ? (sizeScale * pressureScale) : 0f;
-                }
-            }
         }
 
         private static void ComputeFormationMainClusters(

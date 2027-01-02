@@ -284,9 +284,7 @@ namespace SolidWallCohesion
             }
 
             // Widen deep narrow cubes/blobs (> 4 ranks) into a proper 3-4 rank Shield Wall!
-            float advantageRatio;
-            bool isAdvantaged = FormationState.TryGetFormationPowerAdvantageRatio(form, out advantageRatio) &&
-                                advantageRatio >= 1.0f;
+            bool isAdvantaged = FormationAdvantageSystem.IsAdvantaged(form);
             if (line != null &&
                 form.CountOfUnits >= 30 &&
                 ((isAdvantaged && line.RankCount > 2) || line.RankCount > 4))
@@ -416,7 +414,7 @@ namespace SolidWallCohesion
                     float throwRange = CombatSpacingFeature.GetCachedFormationThrowRange(Formation);
                     // Break Infantry-vs-Infantry Skirmish deadlock: Attacker or advantaged side closes to 0.75 * throwRange
                     if (FormationState.IsFormationSkirmishing(target) &&
-                        (Formation.Team.Side == BattleSideEnum.Attacker || FormationState.GetFormationPowerAdvantageRatio(Formation) >= 1.0f))
+                        FormationAdvantageSystem.ShouldPressSkirmishDeadlock(Formation))
                     {
                         throwRange *= 0.75f;
                     }
@@ -775,15 +773,15 @@ namespace SolidWallCohesion
 
             // Detect if the opposing formation is genuinely backing away (e.g. FallBack baiting or kiting)
             float enemyAwaySpeed = Vec2.DotProduct(target.CachedCurrentVelocity, wallFacing);
-            float allyAdvantageRatio = FormationState.GetFormationPowerAdvantageRatio(Formation);
-            bool atClearDisadvantage = EnableDisadvantageAntiBait && allyAdvantageRatio < 0.80f;
+            bool atClearDisadvantage = EnableDisadvantageAntiBait &&
+                                       FormationAdvantageSystem.IsClearlyDisadvantaged(Formation);
             bool takingActualMissileFire = FormationState.IsFormationUnderMissileThreat(Formation, now) ||
                                            Formation.QuerySystem.HasRecentlyTakenRangedDamage;
 
             // OUTNUMBERED / WEAKER AI ANTI-BAIT DISCIPLINE:
             // If we are at a clear power disadvantage (< 0.80x enemy power) and the superior enemy uses FallBack
             // to lure us forward, DO NOT blindly chase the bait! Hold ground in braced Shield Wall (unless forced by arrows).
-            // Conversely, when we have the ADVANTAGE (>= 0.80x), press live with ZERO hesitation!
+            // Ratios from 0.80 to 1.00 are cautious/near parity, not a clear disadvantage; keep pressing.
             if (atClearDisadvantage && !takingActualMissileFire && enemyAwaySpeed > 0.35f && trueFrontGap >= 1.2f && trueFrontGap <= 30.0f)
             {
                 _isHoldingShieldWall = true;
@@ -811,7 +809,7 @@ namespace SolidWallCohesion
             {
                 float lastAttack = FormationState.GetLastFormationMeleeAttackTime(Formation);
                 float drySeconds = now - Math.Max(_engageHoldStartTime, lastAttack);
-                float stalemateDelay = allyAdvantageRatio >= 1.0f ? 0.35f : 1.2f;
+                float stalemateDelay = FormationAdvantageSystem.GetNoHitAdvanceDelay(Formation);
                 if (drySeconds >= stalemateDelay)
                 {
                     effectiveCombatGap = 0.35f;
@@ -1027,8 +1025,7 @@ namespace SolidWallCohesion
                 return;
             }
 
-            float allyAdvantageRatio = FormationState.GetFormationPowerAdvantageRatio(mainAlly);
-            bool isDisadvantaged = allyAdvantageRatio < 0.85f || enemy.Width > mainAlly.Width * 1.35f;
+            bool isDisadvantaged = FormationAdvantageSystem.IsWingDisadvantaged(mainAlly, enemy);
 
             // SCENARIO 3: DISADVANTAGE REFUSED FLANK (angled ~25 deg outward in Shield Wall; never suicides!)
             if (isDisadvantaged && mainEdgeGap <= 22.0f)
