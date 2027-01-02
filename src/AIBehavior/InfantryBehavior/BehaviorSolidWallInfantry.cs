@@ -39,6 +39,8 @@ namespace SolidWallCohesion
         private const float VolleyInactivityTimeout = 5.0f;
         private const float MaxReformWaitSeconds = 2.5f;
         private const float EngagePosDeadbandSq = 1.44f; // 1.2m anti-jitter hysteresis
+        private const float SkirmisherThreatTriggerGap = 9.0f;
+        private const float SkirmisherThreatBuffer = 12.0f;
         private const float WithdrawCooldownSeconds = 28.0f;
         private const float WithdrawMaxDurationSeconds = 6.5f;
         private const int MaxWithdrawalsPerBattle = 2;
@@ -955,26 +957,12 @@ namespace SolidWallCohesion
                     return;
                 }
 
-                Vec2 enemyForward = enemy.Direction;
-                if (!enemyForward.IsValid || enemyForward.LengthSquared < 0.01f)
-                {
-                    enemyForward = direction;
-                }
-                else
-                {
-                    enemyForward.Normalize();
-                }
-
-                Vec2 enemyRight = enemyForward.RightVec();
-                int sideSign = InfantryRoleFormationFeature.GetSideSign(Formation);
                 float throwRange = CombatSpacingFeature.GetCachedFormationThrowRange(Formation);
-                float enemySideOffset = enemy.Width * 0.5f + myHalfDepth + Math.Max(4f, throwRange * 0.90f);
-                Vec2 skirmishPosition = enemyCenter +
-                                        enemyRight * (sideSign * enemySideOffset) -
-                                        enemyForward * Math.Max(1f, enemy.Depth * 0.20f);
+                Vec2 throwPosition = enemyCenter - direction *
+                    (enemyHalfExtent + myHalfDepth + throwRange * 0.85f);
+                Formation.SetFiringOrder(FiringOrder.FiringOrderFireAtWill);
 
-                float safeThreatGap = Math.Max(12f, throwRange * 0.70f);
-                Formation nearbyThreat = FindNearestEnemyFormation(Formation, Math.Max(40f, safeThreatGap + 25f));
+                Formation nearbyThreat = FindNearestEnemyFormation(Formation, 60.0f);
                 if (nearbyThreat != null)
                 {
                     Vec2 threatDirection = nearbyThreat.CachedAveragePosition - myCenter;
@@ -989,17 +977,23 @@ namespace SolidWallCohesion
                     }
                     float threatGap = Math.Max(0f, threatDistance - myHalfDepth -
                         ComputeDirectionalHalfExtent(nearbyThreat, threatDirection));
-                    if (threatGap <= safeThreatGap)
+                    if (threatGap <= SkirmisherThreatTriggerGap)
                     {
-                        Formation.SetFiringOrder(FiringOrder.FiringOrderHoldYourFire);
-                        Vec2 anchorCenter = anchor.CachedAveragePosition;
-                        Vec2 anchorDirection = (enemyCenter - anchorCenter).LengthSquared > 0.01f
-                            ? (enemyCenter - anchorCenter).Normalized()
-                            : direction;
-                        Vec2 retreatPosition = anchorCenter - anchorDirection *
-                            (anchor.Depth * 0.5f + Formation.Depth * 0.5f + 6.0f);
+                        Vec2 awayFromThreat = myCenter - nearbyThreat.CachedAveragePosition;
+                        if (awayFromThreat.LengthSquared > 0.01f)
+                        {
+                            awayFromThreat.Normalize();
+                        }
+                        else
+                        {
+                            awayFromThreat = -direction;
+                        }
+
+                        float threatExtent = ComputeDirectionalHalfExtent(nearbyThreat, -awayFromThreat);
+                        Vec2 evadePosition = nearbyThreat.CachedAveragePosition +
+                                             awayFromThreat * (threatExtent + myHalfDepth + SkirmisherThreatBuffer);
                         _state = WallState.Approach;
-                        CommitMoveWithDeadband(retreatPosition, (nearbyThreat.CachedAveragePosition - retreatPosition).Normalized());
+                        CommitMoveWithDeadband(evadePosition, (enemyCenter - evadePosition).Normalized());
                         return;
                     }
                 }
@@ -1007,15 +1001,13 @@ namespace SolidWallCohesion
                 float rangeGap = Math.Max(0f, myCenter.Distance(enemyCenter) - myHalfDepth - enemyHalfExtent);
                 if (rangeGap > throwRange * 0.85f)
                 {
-                    Formation.SetFiringOrder(FiringOrder.FiringOrderFireAtWill);
                     _state = WallState.Approach;
-                    CommitMoveWithDeadband(skirmishPosition, (enemyCenter - skirmishPosition).Normalized());
+                    CommitMoveWithDeadband(throwPosition, (enemyCenter - throwPosition).Normalized());
                 }
                 else
                 {
-                    Formation.SetFiringOrder(FiringOrder.FiringOrderFireAtWill);
                     _state = WallState.JavelinVolley;
-                    WorldPosition holdPosition = MakeSafeWorldPosition(Mission.Current.Scene, skirmishPosition, Formation);
+                    WorldPosition holdPosition = MakeSafeWorldPosition(Mission.Current.Scene, myCenter, Formation);
                     CurrentOrder = MovementOrder.MovementOrderMove(holdPosition);
                     CurrentFacingOrder = FacingOrder.FacingOrderLookAtDirection((enemyCenter - myCenter).Normalized());
                 }
