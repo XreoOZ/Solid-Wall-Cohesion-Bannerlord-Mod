@@ -83,7 +83,6 @@ namespace SolidWallCohesion
         private static bool EnableAIAutoShieldWall { get { return Cfg == null || Cfg.EnableAIAutoShieldWall; } }
         private static bool EnableInfantryAutoSkirmish { get { return Cfg == null || Cfg.EnableInfantryAutoSkirmish; } }
         private static bool EnableCombatSpacing { get { return Cfg == null || Cfg.EnableCombatSpacing; } }
-        private static bool EnableWidthMatching { get { return Cfg == null || Cfg.EnableWidthMatching; } }
         private static float ShieldWallInfantryTriggerDist { get { return Cfg != null ? Cfg.ShieldWallInfantryTriggerDist : 50.0f; } }
         private static float ShieldWallRangedTriggerDist { get { return Cfg != null ? Cfg.ShieldWallRangedTriggerDist : 140.0f; } }
         private static bool EnableAntiWrapWidthBrace { get { return Cfg == null || Cfg.EnableAntiWrapWidthBrace; } }
@@ -275,8 +274,7 @@ namespace SolidWallCohesion
 
             float maxTwoRankWidth = Math.Max(form.MinimumWidth, form.MaximumWidth * 0.48f);
             LineFormation line = form.Arrangement as LineFormation;
-            bool tooThin = !EnableWidthMatching &&
-                           ((line != null && line.RankCount < 2) || (form.Width > maxTwoRankWidth + 1.5f));
+            bool tooThin = (line != null && line.RankCount < 2) || (form.Width > maxTwoRankWidth + 1.5f);
 
             if (tooThin)
             {
@@ -286,9 +284,16 @@ namespace SolidWallCohesion
             }
 
             // Widen deep narrow cubes/blobs (> 4 ranks) into a proper 3-4 rank Shield Wall!
-            if (!EnableWidthMatching && line != null && line.RankCount > 4 && form.CountOfUnits >= 30)
+            float advantageRatio;
+            bool isAdvantaged = FormationState.TryGetFormationPowerAdvantageRatio(form, out advantageRatio) &&
+                                advantageRatio >= 1.0f;
+            if (line != null &&
+                form.CountOfUnits >= 30 &&
+                ((isAdvantaged && line.RankCount > 2) || line.RankCount > 4))
             {
-                float desiredLineWidth = Clamp(form.MaximumWidth * 0.30f, form.MinimumWidth, maxTwoRankWidth);
+                float desiredLineWidth = isAdvantaged
+                    ? maxTwoRankWidth
+                    : Clamp(form.MaximumWidth * 0.30f, form.MinimumWidth, maxTwoRankWidth);
                 if (desiredLineWidth > form.Width + 2.5f)
                 {
                     form.SetFormOrder(FormOrder.FormOrderCustom(desiredLineWidth), true);
@@ -311,9 +316,7 @@ namespace SolidWallCohesion
                     float distSq = form.CachedAveragePosition.DistanceSquared(enemy.CachedAveragePosition);
                     if (distSq <= 45.0f * 45.0f)
                     {
-                        float maxAllowedWidth = EnableWidthMatching ? form.MaximumWidth : maxTwoRankWidth;
-                        float braceWidthFactor = EnableWidthMatching ? 1.0f : 0.95f;
-                        float desiredWidth = Clamp(enemy.Width * braceWidthFactor, form.MinimumWidth, maxAllowedWidth);
+                        float desiredWidth = Clamp(enemy.Width * 0.95f, form.MinimumWidth, maxTwoRankWidth);
                         if (desiredWidth > form.Width + 3.0f)
                         {
                             form.SetFormOrder(FormOrder.FormOrderCustom(desiredWidth), true);

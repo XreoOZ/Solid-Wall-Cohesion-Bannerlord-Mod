@@ -619,7 +619,7 @@ namespace SolidWallCohesion
                     _widthSyncTimer = 0f;
                     if (isField)
                     {
-                        _formationManagement.EnforceMinimumTwoRanks(Mission, EnableWidthMatching);
+                        _formationManagement.EnforceMinimumTwoRanks(Mission);
                         if (EnableWidthMatching)
                         {
                             _formationManagement.UpdateWidthMatching(Mission, WidthMatchDepthFactor);

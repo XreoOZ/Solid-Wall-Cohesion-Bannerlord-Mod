@@ -96,7 +96,7 @@ namespace SolidWallCohesion
             set { if (_enableRegroupPullBack != value) { _enableRegroupPullBack = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyBool("Match Enemy Infantry Width", HintText = "ON: AI infantry line width tracks the largest opposing infantry line when possible. OFF: leaves width to native AI; this also restores the minimum-two-ranks rule.", Order = 1, RequireRestart = false)]
+        [SettingPropertyBool("Match Enemy Infantry Width", HintText = "ON: AI line width tracks the largest opposing infantry line, capped to keep at least two ranks. If local melee power is equal or higher, it spreads to the widest two-rank width. OFF: leaves width to native AI.", Order = 1, RequireRestart = false)]
         [SettingPropertyGroup("2. Infantry AI", GroupOrder = 1)]
         public bool EnableWidthMatching
         {
@@ -316,7 +316,7 @@ namespace SolidWallCohesion
             set { if (_globalRoutRatio != value) { _globalRoutRatio = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyFloatingInteger("Maximum Infantry Line Width", 0.25f, 1.0f, "0.00", HintText = "Maximum fraction of an AI formation's available width used to match the largest opposing infantry line. 1.00 allows a full-width match when the formation has enough space. Used only when Match Enemy Infantry Width is on.", Order = 0, RequireRestart = false)]
+        [SettingPropertyFloatingInteger("Maximum Infantry Line Width", 0.25f, 1.0f, "0.00", HintText = "Maximum fraction of available formation width used for enemy-width matching. The two-rank cap still applies; with local melee advantage, the line spreads to that cap. Used only when Match Enemy Infantry Width is on.", Order = 0, RequireRestart = false)]
         [SettingPropertyGroup("5. Formations & Defense", GroupOrder = 4)]
         public float WidthMatchDepthFactor
         {

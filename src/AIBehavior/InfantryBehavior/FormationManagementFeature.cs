@@ -19,7 +19,7 @@ namespace SolidWallCohesion
         }
 
         // =====================================================================
-        public void EnforceMinimumTwoRanks(Mission mission, bool allowWidthMatching)
+        public void EnforceMinimumTwoRanks(Mission mission)
         {
             var teams = mission.Teams;
             if (teams == null)
@@ -46,11 +46,6 @@ namespace SolidWallCohesion
                         form.QuerySystem == null ||
                         !form.QuerySystem.IsInfantryFormation ||
                         (now - FormationState.GetLastFormationMeleeContactTime(form)) <= 5.0f)
-                    {
-                        continue;
-                    }
-
-                    if (allowWidthMatching)
                     {
                         continue;
                     }
@@ -126,14 +121,18 @@ namespace SolidWallCohesion
 
                     // NEVER reshuffle formation width during active melee clash (prevents sideways scissor crossing!)
 
-                    if (form.CountOfUnits > opposingCount * 1.10f && form.Width >= opposingInfantryWidth)
+                    float advantageRatio;
+                    bool isAdvantaged = FormationState.TryGetFormationPowerAdvantageRatio(form, out advantageRatio) &&
+                                        advantageRatio >= 1.0f;
+                    if (!isAdvantaged && form.CountOfUnits > opposingCount * 1.10f && form.Width >= opposingInfantryWidth)
                     {
                         continue;
                     }
 
                     float minW = form.MinimumWidth;
-                    float maxSafeW = Math.Min(form.MaximumWidth, Math.Max(minW, form.MaximumWidth * widthMatchDepthFactor));
-                    float targetW = opposingInfantryWidth;
+                    float twoRankCap = Math.Max(minW, form.MaximumWidth * 0.48f);
+                    float maxSafeW = Math.Min(twoRankCap, Math.Max(minW, form.MaximumWidth * widthMatchDepthFactor));
+                    float targetW = isAdvantaged ? maxSafeW : opposingInfantryWidth;
                     if (targetW < minW) targetW = minW;
                     else if (targetW > maxSafeW) targetW = maxSafeW;
 

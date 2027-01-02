@@ -501,6 +501,16 @@ namespace SolidWallCohesion
             return FormationAllyToEnemyPowerRatio.TryGetValue(form, out val) ? val : 1.0f;
         }
 
+        internal static bool TryGetFormationPowerAdvantageRatio(Formation form, out float ratio)
+        {
+            if (form == null)
+            {
+                ratio = 0f;
+                return false;
+            }
+            return FormationAllyToEnemyPowerRatio.TryGetValue(form, out ratio);
+        }
+
         internal static bool IsFormationCharging(Formation form)
         {
             MovementOrder.MovementOrderEnum ord = FormationFeatureHelpers.GetMovementOrderEnum(form);
