@@ -33,7 +33,7 @@ The launcher still loads one module and one DLL. All AI logic lives under `src/A
 
 ## Configuration
 
-Open **Mod Options -> Solid Wall & Morale Realism**. Settings are grouped by feature: Infantry AI, Cohesion & Morale, Overwhelm & Rout, Formations & Defense, Frontline Tactics, Archers & Skirmish, and HUD & Audio. Not every internal threshold is exposed as a setting.
+Open **Mod Options -> Solid Wall & Morale Realism**. Each setting's MCM tooltip explains what it changes and how it interacts with the related settings. With **Use Longest Weapon Reach** enabled, **Weapon-Reach Spacing** uses the longest equipped melee weapon in each sampled front-line soldier's kit and advances to the strike distance at which at least 80% of the sample can attack. When disabled, it uses currently wielded melee weapons instead. Vanilla or RBM remains responsible for drawing and switching weapons. The same spacing logic is used for AI and player-directed infantry. In brief, **Frontline Outnumber Ratio** and **Minimum Frontline Enemies** govern local morale shock/regrouping around each infantry soldier; **Global Rout** is separate and can rout a whole side only after its active, non-retreating troop count falls below the configured maximum and the opponent meets the configured ratio. Settings are grouped by feature: General, Infantry AI, Cohesion & Morale, Overwhelm & Rout, Formations & Defense, Frontline Tactics, Archers & Skirmish, and HUD & Audio.
 
 ## Installation
 Place the `SolidWallCohesion` module folder in `Mount & Blade II Bannerlord\Modules\` and enable **Solid Wall & Morale Realism** in the launcher.

@@ -11,6 +11,8 @@ namespace SolidWallCohesion
 {
     internal static class CombatSpacingFeature
     {
+        private const float MajorityReachCoverage = 0.80f;
+
         private static readonly ConcurrentDictionary<Formation, float> CachedCombatGaps =
             new ConcurrentDictionary<Formation, float>();
         private static readonly ConcurrentDictionary<Formation, float> CachedFormationThrowRanges =
@@ -34,7 +36,7 @@ namespace SolidWallCohesion
             CachedFormationThrowRanges.Clear();
         }
 
-        internal static void Refresh(Mission mission)
+        internal static void Refresh(Mission mission, bool preferLongestWeaponReach)
         {
             var teams = mission != null ? mission.Teams : null;
             if (teams == null)
@@ -65,14 +67,14 @@ namespace SolidWallCohesion
                         form.SetFacingOrder(FacingOrder.FacingOrderLookAtEnemy);
                     }
 
-                    float gap = ComputeFormationWeaponGapMainThread(form);
+                    float gap = ComputeFormationWeaponGapMainThread(form, preferLongestWeaponReach);
                     CachedCombatGaps[form] = gap;
                     CachedFormationThrowRanges[form] = BehaviorSolidWallInfantry.ComputeFormationDynamicThrowRange(form);
                 }
             }
         }
 
-        private static float ComputeFormationWeaponGapMainThread(Formation form)
+        private static float ComputeFormationWeaponGapMainThread(Formation form, bool preferLongestWeaponReach)
         {
             var units = form.UnitsWithoutLooseDetachedOnes;
             if (units == null || units.Count == 0)
@@ -96,27 +98,11 @@ namespace SolidWallCohesion
                     continue;
                 }
 
-                float effectiveDist = 0f;
-                MissionWeapon wielded = a.WieldedWeapon;
-                if (!wielded.IsEmpty && wielded.CurrentUsageItem != null &&
-                    wielded.CurrentUsageItem.IsMeleeWeapon &&
-                    !wielded.CurrentUsageItem.IsShield &&
-                    !wielded.CurrentUsageItem.IsRangedWeapon &&
-                    wielded.CurrentUsageItem.WeaponLength > 0)
-                {
-                    WeaponComponentData wd = wielded.CurrentUsageItem;
-                    float realLen = wd.GetRealWeaponLength();
-                    if (realLen <= 0.05f) realLen = wd.WeaponLength / 100.0f;
-                    effectiveDist = (wd.SweetSpotReach > 0.25f && wd.SweetSpotReach <= realLen) ? wd.SweetSpotReach : (realLen * 0.75f);
-                }
-                else
-                {
-                    float realLen = GetLongestPureMeleeReachMeters(a);
-                    effectiveDist = realLen * 0.75f;
-                }
+                float effectiveDist = preferLongestWeaponReach
+                    ? GetLongestMeleeAttackReachMeters(a)
+                    : GetCurrentlyWieldedMeleeAttackReachMeters(a);
 
                 if (effectiveDist < 0.50f) effectiveDist = 0.50f;
-                if (effectiveDist > 2.50f) effectiveDist = 2.50f;
                 allDists.Add(effectiveDist);
 
                 if (filterFrontRanks && ((IFormationUnit)a).FormationRankIndex <= 1)
@@ -132,13 +118,29 @@ namespace SolidWallCohesion
             }
 
             strikeDists.Sort();
-            int p20Index = (int)(strikeDists.Count * 0.20f);
-            if (p20Index < 0) p20Index = 0;
-            if (p20Index >= strikeDists.Count) p20Index = strikeDists.Count - 1;
-            return strikeDists[p20Index];
+            // Use reach met by at least 80% of the sample, so a few reach outliers do not set the line's spacing.
+            int majorityReachIndex = (int)Math.Floor((1.0f - MajorityReachCoverage) * strikeDists.Count);
+            if (majorityReachIndex < 0) majorityReachIndex = 0;
+            if (majorityReachIndex >= strikeDists.Count) majorityReachIndex = strikeDists.Count - 1;
+            return strikeDists[majorityReachIndex];
         }
 
-        private static float GetLongestPureMeleeReachMeters(Agent agent)
+        private static float GetCurrentlyWieldedMeleeAttackReachMeters(Agent agent)
+        {
+            MissionWeapon wielded = agent.WieldedWeapon;
+            if (!wielded.IsEmpty && wielded.CurrentUsageItem != null &&
+                wielded.CurrentUsageItem.IsMeleeWeapon &&
+                !wielded.CurrentUsageItem.IsShield &&
+                !wielded.CurrentUsageItem.IsRangedWeapon &&
+                wielded.CurrentUsageItem.WeaponLength > 0)
+            {
+                return GetEffectiveMeleeAttackReachMeters(wielded.CurrentUsageItem);
+            }
+
+            return GetLongestMeleeAttackReachMeters(agent);
+        }
+
+        private static float GetLongestMeleeAttackReachMeters(Agent agent)
         {
             if (agent == null)
             {
@@ -162,11 +164,10 @@ namespace SolidWallCohesion
                     WeaponComponentData wd = w.CurrentUsageItem;
                     if (wd.IsMeleeWeapon && !wd.IsShield && !wd.IsRangedWeapon && wd.WeaponLength > 0)
                     {
-                        float realLen = wd.GetRealWeaponLength();
-                        if (realLen <= 0.05f) realLen = wd.WeaponLength / 100.0f;
-                        if (realLen > bestLen)
+                        float effectiveReach = GetEffectiveMeleeAttackReachMeters(wd);
+                        if (effectiveReach > bestLen)
                         {
-                            bestLen = realLen;
+                            bestLen = effectiveReach;
                         }
                     }
                 }
@@ -177,14 +178,20 @@ namespace SolidWallCohesion
                 return bestLen;
             }
 
-            MissionWeapon wielded = agent.WieldedWeapon;
-            if (!wielded.IsEmpty && wielded.CurrentUsageItem != null && wielded.CurrentUsageItem.IsMeleeWeapon && wielded.CurrentUsageItem.WeaponLength > 0)
+            return 0.95f;
+        }
+
+        private static float GetEffectiveMeleeAttackReachMeters(WeaponComponentData weapon)
+        {
+            float realLen = weapon.GetRealWeaponLength();
+            if (realLen <= 0.05f)
             {
-                float realLen = wielded.CurrentUsageItem.GetRealWeaponLength();
-                return realLen > 0.05f ? realLen : (wielded.CurrentUsageItem.WeaponLength / 100.0f);
+                realLen = weapon.WeaponLength / 100.0f;
             }
 
-            return 0.95f;
+            return weapon.SweetSpotReach > 0.25f && weapon.SweetSpotReach <= realLen
+                ? weapon.SweetSpotReach
+                : realLen * 0.75f;
         }
 
     }

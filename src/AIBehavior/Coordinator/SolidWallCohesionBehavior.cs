@@ -14,7 +14,6 @@ namespace SolidWallCohesion
         private const float PostDeploymentDelay = 1.0f;
         private const float PlayerEngageInterval = 0.25f;
         private const float CohesionCheckInterval = 0.50f;
-        private const float WeaponSwitchInterval = 0.60f;
         private const float OddsCheckInterval = 1.00f;
         private const float WidthSyncInterval = 2.00f;
 
@@ -32,7 +31,7 @@ namespace SolidWallCohesion
         private static bool EnableOverwhelmRout { get { return Cfg == null || Cfg.EnableOverwhelmRout; } }
         private static bool EnableCombatSpacing { get { return Cfg == null || Cfg.EnableCombatSpacing; } }
         private static bool ShowMoraleBar { get { return Cfg != null && Cfg.ShowMoraleBar; } }
-        private static bool PreferLongestMeleeWeapon { get { return Cfg == null || Cfg.PreferLongestMeleeWeapon; } }
+        private static bool PreferLongestWeaponReach { get { return Cfg == null || Cfg.PreferLongestMeleeWeapon; } }
         private static bool AggressiveShieldWallCombat { get { return Cfg == null || Cfg.AggressiveShieldWallCombat; } }
         private static bool EnableAntiChargeWall { get { return Cfg == null || Cfg.EnableAntiChargeWall; } }
         private static bool EnableOrganicWaveFrontline { get { return Cfg == null || Cfg.EnableOrganicWaveFrontline; } }
@@ -54,10 +53,10 @@ namespace SolidWallCohesion
         private static float SolidWallMoraleBonus { get { return Cfg != null ? Cfg.SolidWallMoraleBonus : 2.0f; } }
 
         private static float FrontlineRadius { get { return Cfg != null ? Cfg.FrontlineRadius : 12.0f; } }
-        private static int FrontlineOutnumberRatio { get { return Cfg != null ? Cfg.FrontlineOutnumberRatio : 4; } }
+        private static int FrontlineOutnumberRatio { get { return Cfg != null ? Cfg.FrontlineOutnumberRatio : 2; } }
         private static int FrontlineMinEnemies { get { return Cfg != null ? Cfg.FrontlineMinEnemies : 12; } }
         private static int GlobalRoutMaxAllies { get { return Cfg != null ? Cfg.GlobalRoutMaxAllies : 15; } }
-        private static int GlobalRoutRatio { get { return Cfg != null ? Cfg.GlobalRoutRatio : 4; } }
+        private static int GlobalRoutRatio { get { return Cfg != null ? Cfg.GlobalRoutRatio : 3; } }
         private static float WidthMatchDepthFactor { get { return Cfg != null ? Cfg.WidthMatchDepthFactor : 0.40f; } }
 
         // Thread-safe caches read by MovementOrder.GetPositionAux (worker threads) and BehaviorSolidWallInfantry
@@ -143,7 +142,6 @@ namespace SolidWallCohesion
         private float _postDeployTimer;
         private float _playerEngageTimer;
         private float _cohesionTimer;
-        private float _weaponSwitchTimer;
         private float _oddsTimer;
         private float _widthSyncTimer;
         private float _skirmishTimer;
@@ -155,7 +153,6 @@ namespace SolidWallCohesion
         private bool _hasLoggedError;
         private OrderController _subscribedOrderController;
         private readonly BattleWarcriesFeature _battleWarcries = new BattleWarcriesFeature();
-        private readonly WeaponSelectionFeature _weaponSelection = new WeaponSelectionFeature();
         private readonly FormationManagementFeature _formationManagement = new FormationManagementFeature();
 
         internal float _allyAvgMorale = 100f;
@@ -193,7 +190,7 @@ namespace SolidWallCohesion
             base.OnDeploymentFinished();
             TrySubscribeOrderController();
             EnsureAllFormationsHaveSolidWallBehavior();
-            CombatSpacingFeature.Refresh(Mission);
+            CombatSpacingFeature.Refresh(Mission, PreferLongestWeaponReach);
             SkirmishAndHoldFireFeature.InitializeDefaultSkirmishFormations(Mission, EnableMod, Cfg);
         }
 
@@ -449,7 +446,6 @@ namespace SolidWallCohesion
                     }
                 }
 
-                _weaponSelection.OnAgentRemoved(affectedAgent.Index);
                 _battleWarcries.OnAgentRemoved(affectedAgent.Index);
                 byte ignored;
                 AgentsInShieldWallMelee.TryRemove(affectedAgent.Index, out ignored);
@@ -464,7 +460,6 @@ namespace SolidWallCohesion
             _postDeployTimer = 0f;
             _playerEngageTimer = 0f;
             _cohesionTimer = 0f;
-            _weaponSwitchTimer = 0f;
             _oddsTimer = 0f;
             _widthSyncTimer = 0f;
             _battleWarcries.Reset();
@@ -472,7 +467,6 @@ namespace SolidWallCohesion
             _nearbyBuffer.Clear();
             _formationAnchors.Clear();
             _formationManagement.Reset();
-            _weaponSelection.Reset();
             _playerEngagingFormations.Clear();
             _playerEngageLastPos.Clear();
             _playerEngageHoldStart.Clear();
@@ -594,19 +588,9 @@ namespace SolidWallCohesion
                     _cohesionTimer = 0f;
                     if (isField)
                     {
-                        CombatSpacingFeature.Refresh(Mission);
+                        CombatSpacingFeature.Refresh(Mission, PreferLongestWeaponReach);
                     }
                     InfantryCohesionFeature.Update(this, Mission, isField, _nearbyBuffer, _formationAnchors, Cfg);
-                }
-
-                _weaponSwitchTimer += dt;
-                if (_weaponSwitchTimer >= WeaponSwitchInterval)
-                {
-                    _weaponSwitchTimer = 0f;
-                    if (isField && PreferLongestMeleeWeapon)
-                    {
-                        _weaponSelection.Update(Mission, Cfg == null || Cfg.AggressiveShieldWallCombat);
-                    }
                 }
 
                 _oddsTimer += dt;
