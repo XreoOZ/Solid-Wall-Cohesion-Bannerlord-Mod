@@ -94,7 +94,9 @@ namespace SolidWallCohesion
 
         internal static void OnFormationDelegatedToAI(Formation form)
         {
-            if (form == null || form.QuerySystem == null)
+            if (form == null ||
+                form.QuerySystem == null ||
+                InfantryRoleFormationFeature.IsRoleFormation(form))
             {
                 return;
             }

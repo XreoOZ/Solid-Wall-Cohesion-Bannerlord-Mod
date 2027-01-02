@@ -40,7 +40,11 @@ namespace SolidWallCohesion
                 for (int i = 0; i < forms.Count; i++)
                 {
                     Formation f = forms[i];
-                    if (f == null || f.CountOfUnits < 5 || f.QuerySystem == null || AutoSkirmishInitialized.ContainsKey(f))
+                    if (f == null ||
+                        f.CountOfUnits < 5 ||
+                        f.QuerySystem == null ||
+                        InfantryRoleFormationFeature.IsRoleFormation(f) ||
+                        AutoSkirmishInitialized.ContainsKey(f))
                     {
                         continue;
                     }
@@ -108,6 +112,13 @@ namespace SolidWallCohesion
                     continue;
                 }
 
+                if (InfantryRoleFormationFeature.IsRoleFormation(f))
+                {
+                    if (toRemove == null) toRemove = new List<Formation>();
+                    toRemove.Add(f);
+                    continue;
+                }
+
                 if (SkirmishStartedWithAmmo.ContainsKey(f))
                 {
                     bool isArcher = f.QuerySystem != null &&
@@ -147,6 +158,7 @@ namespace SolidWallCohesion
                             !f.IsAIControlled ||
                             f.CountOfUnits < 5 ||
                             f.QuerySystem == null ||
+                            InfantryRoleFormationFeature.IsRoleFormation(f) ||
                             IsFormationSkirmishing(f) ||
                             UserManuallyDisabledSkirmish.ContainsKey(f))
                         {

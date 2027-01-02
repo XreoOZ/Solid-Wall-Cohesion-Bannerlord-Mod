@@ -6,7 +6,7 @@ A single-player Mount & Blade II: Bannerlord mod focused on infantry cohesion, m
 - **Infantry cohesion and morale:** Tracks each regiment's main body, discourages isolated soldiers from chasing bait, and applies morale and regrouping behavior to separated or locally overwhelmed infantry.
 - **Disciplined AI infantry:** Advances in formation instead of making chaotic charges, adjusts formation width and rank depth, raises Shield Wall when threatened, and uses weapon spacing and spear/sword selection.
 - **Frontline defense:** Adds anti-charge wall effects, anti-wrap width bracing, organic frontline movement, and capped tactical withdrawals when infantry is flanked or losing badly.
-- **Coordinated infantry wings:** Smaller infantry formations escort and protect the main line, intercept threats to its flanks, and exploit openings after the frontline engages.
+- **Three-role infantry groups:** Eligible infantry form an Anchor, one Skirmisher regiment, and up to two Flanker regiments. Roles form at deployment for AI teams and when the player delegates with F6.
 - **Archer and projectile tactics:** Coordinates archer volleys and Fire-at-Will releases, screens archers with infantry, manages archer skirmish distance and retreat, and prevents infantry with thrown weapons from kiting.
 - **Morale and routing:** Supports local frontline overwhelm effects and global rout conditions, with related settings exposed in Mod Configuration Menu (MCM).
 - **Battle orders and HUD:** Adds an infantry skirmish order toggle, Fire-at-Will behavior support, and an optional infantry morale bar.
@@ -14,13 +14,17 @@ A single-player Mount & Blade II: Bannerlord mod focused on infantry cohesion, m
 
 ## Recent Updates
 
+### 2027-01-02
+
+- Added deployment-time Anchor, Skirmisher, and Flanker roles driven by local infantry power.
+
 ### 2026-12-31
 
 - Fixed RBM `TacticDwell` retreat handling under Delegate Command (F6).
 - Disabled default player-infantry auto-skirmishing and prevented javelin infantry from kiting.
 - Enabled earlier archer deployment (up to 200 m), adjusted archer retreat distances to 55 m / 85 m, and synchronized Fire-at-Will salvos.
 - Fixed an AI spawn freeze by limiting `ArcherVolleyDuel` to effective bow range and adding an escape from prolonged hill stalls.
-- Fixed Hold Fire movement freezes and manual Fire order handling; improved equal-strength defender advance and six-scenario flank-wing coordination.
+- Fixed Hold Fire movement freezes and manual Fire order handling; improved equal-strength defender advance.
 
 ## Source Layout
 
@@ -37,7 +41,7 @@ Open **Mod Options -> Solid Wall & Morale Realism**. Each setting's MCM tooltip 
 
 ## Local Advantage / Disadvantage
 
-`FormationAdvantageSystem` is the shared source of truth for infantry AI power decisions. It compares nearby friendly melee power with nearby enemy melee power, using formation melee power with formation power and troop count as fallbacks. A friendly-to-enemy ratio of **1.00 or higher** is even or advantageous; **below 0.80** is a clear disadvantage used by anti-bait behavior. Flank wings use a more cautious **0.85** threshold and also refuse an enemy line more than 1.35 times their main ally's width. Advantage uses a 0.35-second no-hit delay; other ratios use 1.2 seconds. Enemy/friendly power ratios up to 1.25 keep full anti-charge wall pressure, which tapers smoothly to 0.25 at a 2.75 ratio. Advantage also spreads an eligible line toward its maximum width, but the two-rank cap always remains in force. All consumers use the shared system rather than defining their own power thresholds.
+`FormationAdvantageSystem` is the shared source of truth for infantry AI power decisions. It compares nearby friendly melee power with nearby enemy melee power, using formation melee power with formation power and troop count as fallbacks. A friendly-to-enemy ratio of **1.00 or higher** is even or advantageous; **below 0.80** is a clear disadvantage used by anti-bait behavior. Role formation requires an Anchor with at least **25 eligible infantry** and at least even local power: at parity, about 20% of the Anchor's eligible troops can form auxiliary roles; above parity, the role pool grows with the surplus (`max(20%, 1 - 1 / ratio)`, so 2:1 yields 50%). The pool is divided between throwable-weapon Skirmishers and Flankers as eligible units and free formation slots allow. Skirmishers are limited to one regiment and Flankers to two; if a role cannot be formed, its troops go to the other feasible role or remain with the Anchor. When a Skirmisher runs out of throwables, it joins a Flanker if possible or returns to the Anchor. Flankers regroup instead of making a dangerous deep attack when local advantage is lost. Advantage uses a 0.35-second no-hit delay; other ratios use 1.2 seconds. Enemy/friendly power ratios up to 1.25 keep full anti-charge wall pressure, which tapers smoothly to 0.25 at a 2.75 ratio. Advantage also spreads an eligible line toward its maximum width, but the two-rank cap always remains in force.
 
 ## Installation
 Place the `SolidWallCohesion` module folder in `Mount & Blade II Bannerlord\Modules\` and enable **Solid Wall & Morale Realism** in the launcher.

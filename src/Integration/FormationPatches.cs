@@ -131,11 +131,12 @@ namespace SolidWallCohesion
                 return false;
             }
 
+            bool isRoleFormation = InfantryRoleFormationFeature.IsRoleFormation(form);
             return form != null &&
                    form.IsAIControlled &&
-                   form.CountOfUnits >= 10 &&
+                   form.CountOfUnits > 0 &&
                    form.QuerySystem != null &&
-                   form.QuerySystem.IsInfantryFormation;
+                   (isRoleFormation || (form.CountOfUnits >= 10 && form.QuerySystem.IsInfantryFormation));
         }
 
         internal static void EnsureSolidWallBehaviorAdded(Formation form)

@@ -42,9 +42,9 @@ namespace SolidWallCohesion
                     Formation form = formations[f];
                     if (form == null ||
                         !form.IsAIControlled ||
-                        form.CountOfUnits < 10 ||
+                        form.CountOfUnits < 2 ||
                         form.QuerySystem == null ||
-                        !form.QuerySystem.IsInfantryFormation ||
+                        (!form.QuerySystem.IsInfantryFormation && !InfantryRoleFormationFeature.IsRoleFormation(form)) ||
                         (now - FormationState.GetLastFormationMeleeContactTime(form)) <= 5.0f)
                     {
                         continue;
@@ -111,9 +111,9 @@ namespace SolidWallCohesion
                     Formation form = formations[f];
                     if (form == null ||
                         !form.IsAIControlled ||
-                        form.CountOfUnits < 10 ||
+                        form.CountOfUnits < 2 ||
                         form.QuerySystem == null ||
-                        !form.QuerySystem.IsInfantryFormation ||
+                        (!form.QuerySystem.IsInfantryFormation && !InfantryRoleFormationFeature.IsRoleFormation(form)) ||
                         (now - FormationState.GetLastFormationMeleeContactTime(form)) <= 5.0f)
                     {
                         continue;

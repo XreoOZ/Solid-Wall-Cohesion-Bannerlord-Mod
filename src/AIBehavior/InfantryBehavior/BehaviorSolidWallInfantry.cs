@@ -12,9 +12,8 @@ namespace SolidWallCohesion
     /// Native Bannerlord BehaviorComponent for cohesive Shield Wall infantry.
     /// Runs organically inside Formation.AI (cooperating with Vanilla and RBM Tactics):
     /// 1. Main Regiment dynamically tracks enemy maneuvers (never stuck on a static scripted spot!).
-    /// 2. Smaller subordinate infantry wings (&lt;65% of main regiment, e.g. RBM split wings) stay aligned
-    ///    on the main regiment's left/right flanks while approaching, and wheel onto the enemy's flanks
-    ///    once the main line engages — never suiciding ahead alone!
+    /// 2. Deployment-built Skirmisher and Flanker regiments follow an Anchor; Skirmishers evade close
+    ///    threats to throw safely, while Flankers seek exposed enemy sides and regroup if power turns.
     /// 3. Holds in Line to volley javelins ONLY when a significant enemy formation is in front, in real
     ///    edge-to-edge range (9m-26m), with clear 3D terrain LOS.
     /// 4. Reforms neatly in Shield Wall (via native FormationIntegrityData) before contact.
@@ -150,7 +149,12 @@ namespace SolidWallCohesion
             {
                 return 0f;
             }
-            if (Formation == null || !Formation.IsAIControlled || Formation.CountOfUnits < 10 || Formation.QuerySystem == null || !Formation.QuerySystem.IsInfantryFormation)
+            bool isRoleFormation = InfantryRoleFormationFeature.IsRoleFormation(Formation);
+            if (Formation == null ||
+                !Formation.IsAIControlled ||
+                Formation.CountOfUnits == 0 ||
+                Formation.QuerySystem == null ||
+                (!isRoleFormation && (Formation.CountOfUnits < 10 || !Formation.QuerySystem.IsInfantryFormation)))
             {
                 return 0f;
             }
@@ -334,6 +338,12 @@ namespace SolidWallCohesion
                 return;
             }
 
+            if (InfantryRoleFormationFeature.IsRoleFormation(Formation))
+            {
+                CalculateRoleFormationOrder();
+                return;
+            }
+
             float now = Mission.Current.CurrentTime;
             Formation target = FindPrimaryEnemyFormation(Formation);
             if (target == null || target.CountOfUnits == 0)
@@ -465,6 +475,7 @@ namespace SolidWallCohesion
                         return;
                     }
                 }
+
             }
 
             // =================================================================
@@ -567,21 +578,6 @@ namespace SolidWallCohesion
 
             // (Tactical withdrawal above runs before EngageLine; _clashAnchored now freezes FACING ONLY —
             //  never dead-freezes forward movement while the rest of the wall is still 2-3m away!)
-
-            // =================================================================
-            // COORDINATED FLANK-WING LOGIC (SMALL REGIMENTS NEVER SUICIDE AHEAD!)
-            // =================================================================
-            Formation mainAlly = FindLargestAllyInfantryFormation(Formation);
-            bool isSmallWing = mainAlly != null &&
-                               mainAlly != Formation &&
-                               mainAlly.CountOfUnits >= 20 &&
-                               Formation.CountOfUnits < mainAlly.CountOfUnits * 0.65f;
-
-            if (isSmallWing)
-            {
-                CalculateSubordinateWingOrder(mainAlly, target, myCenter, enemyCenter, dirToEnemy, myHalfDepth, combatGap, underMissileThreat, withinInfantryTrigger, now);
-                return;
-            }
 
             // =================================================================
             // MAIN REGIMENT DYNAMIC BEHAVIOR (ALWAYS TRACKS PLAYER MANEUVERS!)
@@ -884,6 +880,283 @@ namespace SolidWallCohesion
             }
         }
 
+        private void CalculateRoleFormationOrder()
+        {
+            float now = Mission.Current.CurrentTime;
+            InfantryFormationRole role = InfantryRoleFormationFeature.GetRole(Formation);
+            Formation anchor = InfantryRoleFormationFeature.GetAnchor(Formation);
+            Formation enemy = FindPrimaryEnemyFormation(Formation);
+            if (enemy == null || enemy.CountOfUnits <= 0)
+            {
+                CurrentOrder = MovementOrder.MovementOrderStop;
+                CurrentFacingOrder = FacingOrder.FacingOrderLookAtEnemy;
+                _isHoldingShieldWall = role == InfantryFormationRole.Flanker;
+                return;
+            }
+
+            Vec2 myCenter = Formation.CachedAveragePosition;
+            Vec2 enemyCenter = enemy.CachedAveragePosition;
+            Vec2 toEnemy = enemyCenter - myCenter;
+            float distance = toEnemy.Length;
+            Vec2 direction = distance > 0.01f ? toEnemy / distance : Formation.Direction;
+            if (direction.LengthSquared < 0.001f)
+            {
+                direction = new Vec2(0f, 1f);
+            }
+            direction.Normalize();
+
+            float combatGap = EnableCombatSpacing
+                ? CombatSpacingFeature.GetCachedFormationCombatGap(Formation)
+                : 1.15f;
+            float myHalfDepth = Clamp(Formation.Depth * 0.5f, 0.8f, 6.0f);
+            float enemyHalfExtent = ComputeDirectionalHalfExtent(enemy, direction);
+            float edgeGap = Math.Max(0f, distance - myHalfDepth - enemyHalfExtent);
+            bool underMissileThreat = FormationState.IsFormationUnderMissileThreat(Formation, now) ||
+                                      Formation.QuerySystem.IsUnderRangedAttack ||
+                                      Formation.QuerySystem.HasRecentlyTakenRangedDamage;
+
+            if (anchor == null || anchor.CountOfUnits == 0 ||
+                FormationAdvantageSystem.GetRoleAllocationPowerRatio(Mission.Current, anchor) < FormationAdvantageSystem.AdvantageThreshold ||
+                FormationState.IsFormationWithdrawing(anchor))
+            {
+                Vec2 anchorCenter = anchor != null && anchor.CountOfUnits > 0 ? anchor.CachedAveragePosition : myCenter;
+                Vec2 anchorToEnemy = enemyCenter - anchorCenter;
+                Vec2 anchorDirection = anchorToEnemy.LengthSquared > 0.01f ? anchorToEnemy.Normalized() : direction;
+                Vec2 anchorRight = anchorDirection.RightVec();
+                int safeSide = InfantryRoleFormationFeature.GetSideSign(Formation);
+                float regroupOffset = anchor != null
+                    ? Math.Max(5f, anchor.Width * 0.5f + Formation.Width * 0.5f + 2.0f)
+                    : 5f;
+                Vec2 regroupPosition = anchorCenter + anchorRight * (safeSide * regroupOffset) - anchorDirection * 2.0f;
+                _state = WallState.EngageLine;
+                _isHoldingShieldWall = role == InfantryFormationRole.Flanker || underMissileThreat;
+                CommitMoveWithDeadband(regroupPosition, anchorDirection);
+                return;
+            }
+
+            if (role == InfantryFormationRole.Skirmisher)
+            {
+                ReleaseShieldForThrowers(Formation);
+                _isHoldingShieldWall = false;
+
+                if (!BehaviorSolidWallInfantry.HasAnyThrownAmmoRemaining(Formation))
+                {
+                    Vec2 anchorCenter = anchor.CachedAveragePosition;
+                    Vec2 regroupDirection = (enemyCenter - anchorCenter).LengthSquared > 0.01f
+                        ? (enemyCenter - anchorCenter).Normalized()
+                        : direction;
+                    Vec2 regroupSide = regroupDirection.RightVec();
+                    Vec2 regroupPosition = anchorCenter +
+                                           regroupSide * (InfantryRoleFormationFeature.GetSideSign(Formation) *
+                                                          Math.Max(5f, anchor.Width * 0.5f + Formation.Width * 0.5f)) -
+                                           regroupDirection * 2.0f;
+                    _state = WallState.EngageLine;
+                    CommitMoveWithDeadband(regroupPosition, regroupDirection);
+                    return;
+                }
+
+                Vec2 enemyForward = enemy.Direction;
+                if (!enemyForward.IsValid || enemyForward.LengthSquared < 0.01f)
+                {
+                    enemyForward = direction;
+                }
+                else
+                {
+                    enemyForward.Normalize();
+                }
+
+                Vec2 enemyRight = enemyForward.RightVec();
+                int sideSign = InfantryRoleFormationFeature.GetSideSign(Formation);
+                float throwRange = CombatSpacingFeature.GetCachedFormationThrowRange(Formation);
+                float enemySideOffset = enemy.Width * 0.5f + myHalfDepth + Math.Max(4f, throwRange * 0.55f);
+                Vec2 skirmishPosition = enemyCenter +
+                                        enemyRight * (sideSign * enemySideOffset) -
+                                        enemyForward * Math.Max(1f, enemy.Depth * 0.20f);
+
+                Formation nearbyThreat = FindNearestEnemyFormation(Formation, 20.0f);
+                if (nearbyThreat != null)
+                {
+                    Vec2 threatDirection = nearbyThreat.CachedAveragePosition - myCenter;
+                    float threatDistance = threatDirection.Length;
+                    float threatGap = Math.Max(0f, threatDistance - myHalfDepth -
+                        ComputeDirectionalHalfExtent(nearbyThreat, direction));
+                    if (threatGap <= Math.Max(8f, throwRange * 0.55f))
+                    {
+                        Formation.SetFiringOrder(FiringOrder.FiringOrderHoldYourFire);
+                        Vec2 anchorCenter = anchor.CachedAveragePosition;
+                        Vec2 retreatDirection = (anchorCenter - nearbyThreat.CachedAveragePosition);
+                        if (retreatDirection.LengthSquared > 0.01f)
+                        {
+                            retreatDirection.Normalize();
+                        }
+                        else
+                        {
+                            retreatDirection = -direction;
+                        }
+                        Vec2 retreatPosition = anchorCenter + retreatDirection * 3.0f;
+                        _state = WallState.Approach;
+                        CommitMoveWithDeadband(retreatPosition, -retreatDirection);
+                        return;
+                    }
+                }
+
+                float rangeGap = Math.Max(0f, myCenter.Distance(enemyCenter) - myHalfDepth - enemyHalfExtent);
+                if (rangeGap > throwRange * 0.85f)
+                {
+                    Formation.SetFiringOrder(FiringOrder.FiringOrderFireAtWill);
+                    _state = WallState.Approach;
+                    CommitMoveWithDeadband(skirmishPosition, (enemyCenter - skirmishPosition).Normalized());
+                }
+                else
+                {
+                    Formation.SetFiringOrder(FiringOrder.FiringOrderFireAtWill);
+                    _state = WallState.JavelinVolley;
+                    WorldPosition holdPosition = MakeSafeWorldPosition(Mission.Current.Scene, skirmishPosition, Formation);
+                    CurrentOrder = MovementOrder.MovementOrderMove(holdPosition);
+                    CurrentFacingOrder = FacingOrder.FacingOrderLookAtDirection((enemyCenter - myCenter).Normalized());
+                }
+                return;
+            }
+
+            Formation flankTarget = FindDynamicFlankTarget(anchor, enemy);
+            if (flankTarget == null)
+            {
+                flankTarget = enemy;
+            }
+
+            Vec2 flankEnemyCenter = flankTarget.CachedAveragePosition;
+            Vec2 enemyDirection = flankTarget.Direction;
+            Vec2 toTarget = flankEnemyCenter - anchor.CachedAveragePosition;
+            if (!enemyDirection.IsValid || enemyDirection.LengthSquared < 0.01f)
+            {
+                enemyDirection = toTarget.LengthSquared > 0.01f ? toTarget.Normalized() : direction;
+            }
+            else
+            {
+                enemyDirection.Normalize();
+            }
+
+            Vec2 enemyRightDirection = enemyDirection.RightVec();
+            int flankSide = InfantryRoleFormationFeature.GetSideSign(Formation);
+            float flankDistance = flankTarget.Width * 0.5f + myHalfDepth + Math.Max(2f, combatGap);
+            Vec2 flankPosition = flankEnemyCenter +
+                                 enemyRightDirection * (flankSide * flankDistance) -
+                                 enemyDirection * Math.Max(1f, flankTarget.Depth * 0.20f);
+            float flankGap = Math.Max(0f, myCenter.Distance(flankEnemyCenter) - myHalfDepth -
+                ComputeDirectionalHalfExtent(flankTarget, direction));
+
+            _state = flankGap <= 18f ? WallState.EngageLine : WallState.Approach;
+            _isHoldingShieldWall = underMissileThreat || flankGap <= 12f;
+            Vec2 flankFacing = (flankEnemyCenter - flankPosition).LengthSquared > 0.01f
+                ? (flankEnemyCenter - flankPosition).Normalized()
+                : direction;
+            CommitMoveWithDeadband(flankPosition, flankFacing);
+        }
+
+        private static Formation FindNearestEnemyFormation(Formation formation, float maxDistance)
+        {
+            if (formation == null || formation.Team == null || Mission.Current == null || Mission.Current.Teams == null)
+            {
+                return null;
+            }
+
+            Formation nearest = null;
+            float nearestDistanceSquared = maxDistance * maxDistance;
+            var teams = Mission.Current.Teams;
+            for (int t = 0; t < teams.Count; t++)
+            {
+                Team team = teams[t];
+                if (team == null || !team.IsValid || !formation.Team.IsEnemyOf(team) || team.FormationsIncludingEmpty == null)
+                {
+                    continue;
+                }
+
+                var forms = team.FormationsIncludingEmpty;
+                for (int i = 0; i < forms.Count; i++)
+                {
+                    Formation enemy = forms[i];
+                    if (enemy == null || enemy.CountOfUnits == 0)
+                    {
+                        continue;
+                    }
+
+                    float distanceSquared = formation.CachedAveragePosition.DistanceSquared(enemy.CachedAveragePosition);
+                    if (distanceSquared < nearestDistanceSquared)
+                    {
+                        nearestDistanceSquared = distanceSquared;
+                        nearest = enemy;
+                    }
+                }
+            }
+
+            return nearest;
+        }
+
+        private static Formation FindDynamicFlankTarget(Formation anchor, Formation fallback)
+        {
+            if (anchor == null || anchor.Team == null || Mission.Current == null || Mission.Current.Teams == null)
+            {
+                return fallback;
+            }
+
+            Formation best = fallback;
+            float bestScore = float.MaxValue;
+            var teams = Mission.Current.Teams;
+            for (int t = 0; t < teams.Count; t++)
+            {
+                Team team = teams[t];
+                if (team == null || !team.IsValid || !anchor.Team.IsEnemyOf(team) || team.FormationsIncludingEmpty == null)
+                {
+                    continue;
+                }
+
+                var forms = team.FormationsIncludingEmpty;
+                for (int i = 0; i < forms.Count; i++)
+                {
+                    Formation candidate = forms[i];
+                    if (candidate == null || candidate.CountOfUnits == 0 || candidate.QuerySystem == null)
+                    {
+                        continue;
+                    }
+
+                    float score = anchor.CachedAveragePosition.Distance(candidate.CachedAveragePosition);
+                    if (candidate.QuerySystem.IsRangedFormation)
+                    {
+                        score -= 8f;
+                    }
+                    if (candidate.TargetFormation == anchor)
+                    {
+                        score -= 10f;
+                    }
+
+                    float nearestSupport = float.MaxValue;
+                    var enemyForms = team.FormationsIncludingEmpty;
+                    for (int j = 0; j < enemyForms.Count; j++)
+                    {
+                        Formation support = enemyForms[j];
+                        if (support != null && support != candidate && support.CountOfUnits > 0 &&
+                            support.QuerySystem != null && support.QuerySystem.IsInfantryFormation)
+                        {
+                            nearestSupport = Math.Min(nearestSupport,
+                                candidate.CachedAveragePosition.Distance(support.CachedAveragePosition));
+                        }
+                    }
+                    if (nearestSupport > 25f)
+                    {
+                        score -= 6f;
+                    }
+
+                    if (score < bestScore)
+                    {
+                        bestScore = score;
+                        best = candidate;
+                    }
+                }
+            }
+
+            return best;
+        }
+
         private bool TryApplyArcherScreenOrder(Formation target, Vec2 myCenter, Vec2 dirToEnemy, float edgeGap, float centerDist)
         {
             SolidWallCohesionBehavior.ArcherScreenPhase phase = FormationState.GetTeamArcherPhase(Formation.Team);
@@ -953,312 +1226,6 @@ namespace SolidWallCohesion
             return true;
         }
 
-        /// <summary>
-        /// Active Advantage/Disadvantage Wing AI (6 scenarios) for smaller split infantry formations
-        /// (e.g. 11-30 troops alongside a main wall) — runs identically for Enemy AI and Delegate Command (F6):
-        ///   1. Intercept enemy flanker/cavalry threatening our main wall's side (<= 28m)
-        ///   2. Cover main wall's rear-flank during TacticalWithdraw
-        ///   3. Disadvantage Refused Flank (angled ~25 deg outward in Shield Wall; never suicides behind wider/stronger enemy)
-        ///   4. Approach Escort in fast Line echelon while main wall is still > 18m away
-        ///   5. Advantage/Equal Raid unguarded enemy archers (<= 50m from enemy main, no guard <= 14m)
-        ///   6. Advantage/Equal Deep Flank & Rear Wrap (fast Line swing past corner -> sharp inward melee smash, no +1.8m buffer!)
-        /// </summary>
-        private void CalculateSubordinateWingOrder(
-            Formation mainAlly,
-            Formation enemy,
-            Vec2 myCenter,
-            Vec2 enemyCenter,
-            Vec2 dirMyToEnemy,
-            float myHalfDepth,
-            float combatGap,
-            bool underMissileThreat,
-            bool withinInfantryTrigger,
-            float now)
-        {
-            Vec2 mainCenter = mainAlly.CachedAveragePosition;
-            Vec2 mainToEnemy = enemyCenter - mainCenter;
-            float mainDist = mainToEnemy.Length;
-            Vec2 dirMainToEnemy = mainDist > 0.01f ? (mainToEnemy / mainDist) : dirMyToEnemy;
-            dirMainToEnemy.Normalize();
-
-            float mainHalfDepth = Clamp(mainAlly.Depth * 0.5f, 0.8f, 6.0f);
-            float enemyHalfExtent = ComputeDirectionalHalfExtent(enemy, dirMainToEnemy);
-            float mainEdgeGap = Math.Max(0f, mainDist - mainHalfDepth - enemyHalfExtent);
-
-            // Pick consistent Left (-1) or Right (+1) side so multiple wings envelop BOTH flanks cleanly
-            int sideSign = DetermineWingSideSign(Formation, mainAlly, dirMainToEnemy);
-            Vec2 rightVec = dirMainToEnemy.RightVec();
-            rightVec.Normalize();
-            Vec2 flankDir = rightVec * sideSign;
-
-            float mainWallFacingLenSq = mainAlly.Direction.LengthSquared;
-            Vec2 parallelMainFacing = mainWallFacingLenSq > 0.01f ? mainAlly.Direction.Normalized() : dirMainToEnemy;
-            Vec2 mainRight = parallelMainFacing.RightVec();
-            if (mainRight.LengthSquared > 0.001f) mainRight.Normalize();
-            float shoulderOffset = (mainAlly.Width * 0.5f) + (Formation.Width * 0.5f) + 1.8f;
-
-            // SCENARIO 1: INTERCEPT ENEMY FLANKER (top priority — protects main wall's flank from raiders/cav!)
-            Formation flankThreat = FindEnemyFlankerThreateningSide(Formation, mainAlly, enemy, mainCenter, flankDir, 28.0f);
-            if (flankThreat != null)
-            {
-                _state = WallState.EngageLine;
-                _isHoldingShieldWall = true;
-                Vec2 toThreat = flankThreat.CachedAveragePosition - myCenter;
-                float tDist = toThreat.Length;
-                Vec2 dirToThreat = tDist > 0.01f ? (toThreat / tDist) : flankDir;
-                dirToThreat.Normalize();
-                float threatHalf = ComputeDirectionalHalfExtent(flankThreat, -dirToThreat);
-                Vec2 interceptPos = flankThreat.CachedAveragePosition - dirToThreat * (myHalfDepth + threatHalf + combatGap * 0.90f);
-                _lastCommittedMovePos = MakeSafeWorldPosition(Mission.Current.Scene, interceptPos, Formation);
-                CurrentOrder = MovementOrder.MovementOrderMove(_lastCommittedMovePos);
-                CurrentFacingOrder = FacingOrder.FacingOrderLookAtDirection(dirToThreat);
-                return;
-            }
-
-            // SCENARIO 2: COVER MAIN ALLY WITHDRAWAL (rear-flank Shield Wall screen)
-            if (FormationState.IsFormationWithdrawing(mainAlly))
-            {
-                _state = WallState.EngageLine;
-                _isHoldingShieldWall = true;
-                Vec2 coverPos = mainCenter + (mainRight * sideSign) * shoulderOffset - dirMainToEnemy * 4.5f;
-                CommitMoveWithDeadband(coverPos, dirMainToEnemy);
-                return;
-            }
-
-            bool isDisadvantaged = FormationAdvantageSystem.IsWingDisadvantaged(mainAlly, enemy);
-
-            // SCENARIO 3: DISADVANTAGE REFUSED FLANK (angled ~25 deg outward in Shield Wall; never suicides!)
-            if (isDisadvantaged && mainEdgeGap <= 22.0f)
-            {
-                _state = WallState.EngageLine;
-                _isHoldingShieldWall = true;
-                Vec2 refusedPos = mainCenter + (mainRight * sideSign) * shoulderOffset;
-                Vec2 refusedFacing = (parallelMainFacing + flankDir * 0.45f).Normalized();
-                CommitMoveWithDeadband(refusedPos, refusedFacing);
-                return;
-            }
-
-            // SCENARIO 4: APPROACH ESCORT (stay in echelon in fast Line until main wall closes within 18m)
-            if (mainEdgeGap > 18.0f)
-            {
-                _state = WallState.Approach;
-                _isHoldingShieldWall = underMissileThreat || withinInfantryTrigger;
-                float lateralOffset = Clamp(mainAlly.Width * 0.5f + Formation.Width * 0.5f + 4.5f, 8.0f, 32.0f);
-                Vec2 escortPos = mainCenter + flankDir * lateralOffset - dirMainToEnemy * 2.5f;
-                CommitMoveWithDeadband(escortPos, dirMainToEnemy);
-                return;
-            }
-
-            float enemyHalfWidth = Clamp(enemy.Width * 0.5f, 4.0f, 75.0f);
-            float myLateralProj = Vec2.DotProduct(myCenter - enemyCenter, flankDir);
-            float myForwardProj = Vec2.DotProduct(myCenter - enemyCenter, dirMainToEnemy);
-
-            // SCENARIO 5: ADVANTAGE/EQUAL -> RAID UNGUARDED ENEMY ARCHERS
-            Formation archerTarget = FindUnguardedEnemyArcherTarget(Formation, enemy, enemyCenter, 50.0f);
-            if (archerTarget != null)
-            {
-                Vec2 archerPos = archerTarget.CachedAveragePosition;
-                bool archerBehindMain = Vec2.DotProduct(archerPos - enemyCenter, dirMainToEnemy) > 0f;
-                if (archerBehindMain && myLateralProj < enemyHalfWidth * 0.85f && myForwardProj < -2.0f)
-                {
-                    _state = WallState.Approach;
-                    _isHoldingShieldWall = underMissileThreat;
-                    Vec2 cornerPos = enemyCenter + flankDir * (enemyHalfWidth + myHalfDepth + 3.5f) - dirMainToEnemy * (enemyHalfExtent + 2.0f);
-                    CommitMoveWithDeadband(cornerPos, dirMyToEnemy);
-                    return;
-                }
-
-                Vec2 toArcher = archerPos - myCenter;
-                float aDist = toArcher.Length;
-                Vec2 dirToArcher = aDist > 0.01f ? (toArcher / aDist) : dirMyToEnemy;
-                dirToArcher.Normalize();
-                float archerHalf = ComputeDirectionalHalfExtent(archerTarget, -dirToArcher);
-                float aEdge = Math.Max(0f, aDist - myHalfDepth - archerHalf);
-
-                _state = aEdge <= 6.0f ? WallState.EngageLine : WallState.Approach;
-                _isHoldingShieldWall = underMissileThreat || aEdge <= 6.0f;
-                Vec2 raidPos = archerPos - dirToArcher * (myHalfDepth + archerHalf + combatGap * 0.75f);
-                if (myCenter.DistanceSquared(raidPos) <= 36.0f)
-                {
-                    _lastCommittedMovePos = MakeSafeWorldPosition(Mission.Current.Scene, raidPos, Formation);
-                    CurrentOrder = MovementOrder.MovementOrderMove(_lastCommittedMovePos);
-                    CurrentFacingOrder = FacingOrder.FacingOrderLookAtDirection(dirToArcher);
-                }
-                else
-                {
-                    CommitMoveWithDeadband(raidPos, dirToArcher);
-                }
-                return;
-            }
-
-            // SCENARIO 6: ADVANTAGE/EQUAL -> DEEP FLANK & REAR WRAP (no +1.8m stare-down buffer!)
-            if (myLateralProj < enemyHalfWidth * 0.85f && myForwardProj < -2.0f)
-            {
-                // Stage 1: fast sprint in Line past enemy's outer flank corner
-                _state = WallState.Approach;
-                _isHoldingShieldWall = underMissileThreat;
-                Vec2 cornerTarget = enemyCenter + flankDir * (enemyHalfWidth + myHalfDepth + 3.5f) - dirMainToEnemy * (enemyHalfExtent + 2.0f);
-                CommitMoveWithDeadband(cornerTarget, dirMyToEnemy);
-                return;
-            }
-
-            // Stage 2: wheel sharply inward into enemy's exposed flank & rear right into melee reach!
-            float wingLateral = enemyHalfWidth + myHalfDepth + combatGap * 0.85f;
-            Vec2 flankTarget = enemyCenter + flankDir * wingLateral + dirMainToEnemy * 2.5f;
-            Vec2 toEnemyFromTarget = enemyCenter - flankTarget;
-            Vec2 flankFacing = toEnemyFromTarget.LengthSquared > 0.01f ? toEnemyFromTarget.Normalized() : (-flankDir);
-            float edgeToEnemy = Math.Max(0f, myCenter.Distance(enemyCenter) - myHalfDepth - ComputeDirectionalHalfExtent(enemy, dirMyToEnemy));
-
-            _state = WallState.EngageLine;
-            _isHoldingShieldWall = underMissileThreat || edgeToEnemy <= 8.0f;
-            if (myCenter.DistanceSquared(flankTarget) <= 36.0f)
-            {
-                _lastCommittedMovePos = MakeSafeWorldPosition(Mission.Current.Scene, flankTarget, Formation);
-                CurrentOrder = MovementOrder.MovementOrderMove(_lastCommittedMovePos);
-                CurrentFacingOrder = FacingOrder.FacingOrderLookAtDirection(flankFacing);
-            }
-            else
-            {
-                CommitMoveWithDeadband(flankTarget, flankFacing);
-            }
-        }
-
-        private static Formation FindEnemyFlankerThreateningSide(
-            Formation wing,
-            Formation mainAlly,
-            Formation mainEnemy,
-            Vec2 mainCenter,
-            Vec2 flankDir,
-            float maxDist)
-        {
-            if (wing == null || wing.Team == null || Mission.Current == null || Mission.Current.Teams == null)
-            {
-                return null;
-            }
-
-            Vec2 sideAnchor = mainCenter + flankDir * (mainAlly.Width * 0.5f + 6.0f);
-            float maxDistSq = maxDist * maxDist;
-            Formation best = null;
-            float bestScore = float.MaxValue;
-
-            var teams = Mission.Current.Teams;
-            for (int t = 0; t < teams.Count; t++)
-            {
-                Team other = teams[t];
-                if (other == null || !other.IsValid || !wing.Team.IsEnemyOf(other) || other.FormationsIncludingEmpty == null)
-                {
-                    continue;
-                }
-
-                var forms = other.FormationsIncludingEmpty;
-                for (int f = 0; f < forms.Count; f++)
-                {
-                    Formation ef = forms[f];
-                    if (ef == null || ef == mainEnemy || ef.CountOfUnits < 5 || ef.QuerySystem == null)
-                    {
-                        continue;
-                    }
-                    bool isCav = ef.QuerySystem.IsCavalryFormation || ef.QuerySystem.IsRangedCavalryFormation;
-                    bool isSmallInf = ef.QuerySystem.IsInfantryFormation &&
-                                      (mainEnemy == null || ef.CountOfUnits < mainEnemy.CountOfUnits * 0.75f);
-                    if (!isCav && !isSmallInf)
-                    {
-                        continue;
-                    }
-
-                    float dSq = sideAnchor.DistanceSquared(ef.CachedAveragePosition);
-                    if (dSq <= maxDistSq)
-                    {
-                        // Slightly prioritize cavalry flank threats over infantry wings
-                        float score = isCav ? (dSq * 0.75f) : dSq;
-                        if (score < bestScore)
-                        {
-                            bestScore = score;
-                            best = ef;
-                        }
-                    }
-                }
-            }
-
-            return best;
-        }
-
-        private static Formation FindUnguardedEnemyArcherTarget(
-            Formation wing,
-            Formation mainEnemy,
-            Vec2 enemyCenter,
-            float maxDistFromMain)
-        {
-            if (wing == null || wing.Team == null || Mission.Current == null || Mission.Current.Teams == null)
-            {
-                return null;
-            }
-
-            float maxMainDistSq = maxDistFromMain * maxDistFromMain;
-            Vec2 wingPos = wing.CachedAveragePosition;
-            Formation best = null;
-            float bestDistSq = float.MaxValue;
-
-            var teams = Mission.Current.Teams;
-            for (int t = 0; t < teams.Count; t++)
-            {
-                Team other = teams[t];
-                if (other == null || !other.IsValid || !wing.Team.IsEnemyOf(other) || other.FormationsIncludingEmpty == null)
-                {
-                    continue;
-                }
-
-                var forms = other.FormationsIncludingEmpty;
-                for (int f = 0; f < forms.Count; f++)
-                {
-                    Formation ef = forms[f];
-                    if (ef == null || ef.CountOfUnits < 5 || ef.QuerySystem == null || !ef.QuerySystem.IsRangedFormation)
-                    {
-                        continue;
-                    }
-                    if (enemyCenter.DistanceSquared(ef.CachedAveragePosition) > maxMainDistSq)
-                    {
-                        continue;
-                    }
-
-                    // Ensure no enemy infantry/cavalry guard formation (>= 10 troops) is within 14m edge-to-edge
-                    bool guarded = false;
-                    for (int g = 0; g < forms.Count; g++)
-                    {
-                        Formation gf = forms[g];
-                        if (gf == null || gf == ef || gf.CountOfUnits < 10 || gf.QuerySystem == null)
-                        {
-                            continue;
-                        }
-                        if (!gf.QuerySystem.IsInfantryFormation && !gf.QuerySystem.IsCavalryFormation)
-                        {
-                            continue;
-                        }
-                        float edgeGap = Math.Max(0f, ef.CachedAveragePosition.Distance(gf.CachedAveragePosition) - ef.Depth * 0.5f - gf.Depth * 0.5f);
-                        if (edgeGap <= 14.0f)
-                        {
-                            guarded = true;
-                            break;
-                        }
-                    }
-
-                    if (guarded)
-                    {
-                        continue;
-                    }
-
-                    float dSq = wingPos.DistanceSquared(ef.CachedAveragePosition);
-                    if (dSq < bestDistSq)
-                    {
-                        bestDistSq = dSq;
-                        best = ef;
-                    }
-                }
-            }
-
-            return best;
-        }
-
         internal static bool HasActiveFrontlineContact(Formation form, float contactRadius)
         {
             if (form == null || form.Team == null || Mission.Current == null)
@@ -1301,46 +1268,6 @@ namespace SolidWallCohesion
 
             // At least 2 sampled units (or >= 10% of sampled frontline) physically within 3.4m of enemy infantry
             return sampled > 0 && (inContact >= 2 || (inContact * 100 >= sampled * 10));
-        }
-
-        private static int DetermineWingSideSign(Formation wing, Formation mainAlly, Vec2 dirMainToEnemy)
-        {
-            if (wing == null || mainAlly == null || wing.Team == null)
-            {
-                return 1;
-            }
-
-            // Gather all small subordinate infantry wings on this team sorted by FormationIndex
-            var forms = wing.Team.FormationsIncludingEmpty;
-            int rankIndex = 0;
-            int totalSmallWings = 0;
-            if (forms != null)
-            {
-                for (int i = 0; i < forms.Count; i++)
-                {
-                    Formation f = forms[i];
-                    if (f != null && f != mainAlly && f.CountOfUnits >= 10 && f.QuerySystem != null &&
-                        f.QuerySystem.IsInfantryFormation && f.CountOfUnits < mainAlly.CountOfUnits * 0.65f)
-                    {
-                        if (f == wing)
-                        {
-                            rankIndex = totalSmallWings;
-                        }
-                        totalSmallWings++;
-                    }
-                }
-            }
-
-            // If 2+ wings exist, alternate Right (+1) and Left (-1) cleanly so they envelop BOTH flanks!
-            if (totalSmallWings >= 2)
-            {
-                return (rankIndex % 2 == 0) ? 1 : -1;
-            }
-
-            // Single small wing -> take whichever side of mainAlly it is already closer to
-            Vec2 rightVec = dirMainToEnemy.RightVec();
-            float sideDot = Vec2.DotProduct(wing.CachedAveragePosition - mainAlly.CachedAveragePosition, rightVec);
-            return sideDot >= 0f ? 1 : -1;
         }
 
         private void CommitMoveWithDeadband(Vec2 desiredPos2D, Vec2 desiredFacing)
@@ -1693,33 +1620,6 @@ namespace SolidWallCohesion
             return bestAny;
         }
 
-        private static Formation FindLargestAllyInfantryFormation(Formation form)
-        {
-            if (form == null || form.Team == null)
-            {
-                return null;
-            }
-
-            var forms = form.Team.FormationsIncludingEmpty;
-            if (forms == null)
-            {
-                return null;
-            }
-
-            Formation best = null;
-            int bestCount = 0;
-            for (int i = 0; i < forms.Count; i++)
-            {
-                Formation f = forms[i];
-                if (f != null && f.CountOfUnits > bestCount && f.QuerySystem != null && f.QuerySystem.IsInfantryFormation)
-                {
-                    bestCount = f.CountOfUnits;
-                    best = f;
-                }
-            }
-            return best;
-        }
-
         private static bool IsSignificantTarget(Formation target)
         {
             if (target == null || target.CountOfUnits <= 0)
@@ -1842,6 +1742,26 @@ namespace SolidWallCohesion
             return sampled > 0 && withAmmo > 0 && withAmmo * 100 >= sampled * 50;
         }
 
+        internal static bool HasAnyThrownAmmoRemaining(Formation form)
+        {
+            var units = form != null ? form.UnitsWithoutLooseDetachedOnes : null;
+            if (units == null)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < units.Count; i++)
+            {
+                Agent agent = units[i] as Agent;
+                if (agent != null && agent.IsActive() && agent.IsHuman && CountUnitThrownAmmo(agent) > 0)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         internal static void CountThrownAmmo(Formation form, out int withAmmo, out int sampled, out int totalAmmo)
         {
             withAmmo = 0;
@@ -1958,7 +1878,7 @@ namespace SolidWallCohesion
             return ranges[ranges.Count / 2];
         }
 
-        private static int CountUnitThrownAmmo(Agent a)
+        internal static int CountUnitThrownAmmo(Agent a)
         {
             if (a == null || a.Equipment == null)
             {

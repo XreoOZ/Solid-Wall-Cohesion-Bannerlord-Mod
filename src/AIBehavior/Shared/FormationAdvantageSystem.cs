@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Concurrent;
 using TaleWorlds.Engine;
 using TaleWorlds.Core;
@@ -10,13 +11,12 @@ namespace SolidWallCohesion
     /// Shared local-power model for infantry AI decisions.
     /// The ratio is nearby friendly melee power divided by nearby enemy melee power.
     /// A ratio of 1.0 or more is equal/advantaged; below 0.80 is a clear disadvantage.
-    /// Flank-wing refusal uses the more cautious 0.85 threshold, plus a width check.
+    /// Deployment role allocation requires parity and scales its auxiliary pool with surplus power.
     /// </summary>
     internal static class FormationAdvantageSystem
     {
         internal const float AdvantageThreshold = 1.0f;
         internal const float ClearDisadvantageThreshold = 0.80f;
-        internal const float WingDisadvantageThreshold = 0.85f;
 
         private const float AdvantagedNoHitDelay = 0.35f;
         private const float OtherNoHitDelay = 1.2f;
@@ -133,27 +133,97 @@ namespace SolidWallCohesion
             return LocalPowerRatios.TryGetValue(formation, out ratio);
         }
 
+        internal static float GetRoleAllocationPowerRatio(Mission mission, Formation formation)
+        {
+            if (mission == null || mission.Teams == null || formation == null || formation.Team == null)
+            {
+                return 0f;
+            }
+
+            var teams = mission.Teams;
+            Vec2 position = formation.CachedAveragePosition;
+            float width = Math.Max(0f, formation.Width);
+            float friendlyPower = 0f;
+            float enemyPower = 0f;
+            float nearestEnemyDistanceSquared = float.MaxValue;
+            float nearestEnemyPower = 0f;
+
+            for (int t = 0; t < teams.Count; t++)
+            {
+                Team otherTeam = teams[t];
+                if (otherTeam == null || !otherTeam.IsValid || otherTeam.FormationsIncludingEmpty == null)
+                {
+                    continue;
+                }
+
+                bool isAlly = otherTeam.Side == formation.Team.Side;
+                var forms = otherTeam.FormationsIncludingEmpty;
+                for (int i = 0; i < forms.Count; i++)
+                {
+                    Formation other = forms[i];
+                    if (other == null || other.CountOfUnits <= 0 ||
+                        other.QuerySystem == null || !other.QuerySystem.IsInfantryFormation)
+                    {
+                        continue;
+                    }
+
+                    float power = GetFormationMeleePower(other);
+                    if (isAlly)
+                    {
+                        float allyDistance = 35.0f + (width + Math.Max(0f, other.Width)) * 0.35f;
+                        if (position.DistanceSquared(other.CachedAveragePosition) <= allyDistance * allyDistance)
+                        {
+                            friendlyPower += power;
+                        }
+                    }
+                    else
+                    {
+                        float distanceSquared = position.DistanceSquared(other.CachedAveragePosition);
+                        float scanDistance = 48.0f + (width + Math.Max(0f, other.Width)) * 0.35f;
+                        if (distanceSquared <= scanDistance * scanDistance)
+                        {
+                            enemyPower += power;
+                        }
+
+                        if (distanceSquared < nearestEnemyDistanceSquared)
+                        {
+                            nearestEnemyDistanceSquared = distanceSquared;
+                            nearestEnemyPower = power;
+                        }
+                    }
+                }
+            }
+
+            if (enemyPower <= 0.1f)
+            {
+                enemyPower = nearestEnemyPower;
+            }
+
+            float ownPower = GetFormationMeleePower(formation);
+            if (friendlyPower < ownPower)
+            {
+                friendlyPower = ownPower;
+            }
+
+            return enemyPower > 0.1f ? friendlyPower / enemyPower : 0f;
+        }
+
         internal static bool IsAdvantaged(Formation formation)
         {
             float ratio;
-            return TryGetLocalPowerRatio(formation, out ratio) && ratio >= AdvantageThreshold;
+            if (TryGetLocalPowerRatio(formation, out ratio))
+            {
+                return ratio >= AdvantageThreshold;
+            }
+
+            return InfantryRoleFormationFeature.IsRoleFormation(formation) &&
+                   GetRoleAllocationPowerRatio(Mission.Current, formation) >= AdvantageThreshold;
         }
 
         internal static bool IsClearlyDisadvantaged(Formation formation)
         {
             float ratio;
             return TryGetLocalPowerRatio(formation, out ratio) && ratio < ClearDisadvantageThreshold;
-        }
-
-        internal static bool IsWingDisadvantaged(Formation mainAlly, Formation enemy)
-        {
-            float ratio;
-            bool powerDisadvantage = TryGetLocalPowerRatio(mainAlly, out ratio) &&
-                                     ratio < WingDisadvantageThreshold;
-            bool widthDisadvantage = mainAlly != null &&
-                                     enemy != null &&
-                                     enemy.Width > mainAlly.Width * 1.35f;
-            return powerDisadvantage || widthDisadvantage;
         }
 
         internal static bool ShouldPressSkirmishDeadlock(Formation formation)
@@ -188,6 +258,14 @@ namespace SolidWallCohesion
         {
             float strength;
             return formation != null && WallBraceStrengths.TryGetValue(formation, out strength) ? strength : 0f;
+        }
+
+        private static float GetFormationMeleePower(Formation formation)
+        {
+            float power = formation.QuerySystem != null ? formation.QuerySystem.FormationMeleeFightingPower : 0f;
+            if (power <= 0.1f && formation.QuerySystem != null) power = formation.QuerySystem.FormationPower;
+            if (power <= 0.1f) power = formation.CountOfUnits;
+            return power;
         }
 
         internal static void Clear()

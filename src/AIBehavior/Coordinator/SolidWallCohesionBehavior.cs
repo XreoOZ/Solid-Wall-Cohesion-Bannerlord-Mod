@@ -185,6 +185,8 @@ namespace SolidWallCohesion
         {
             base.OnDeploymentFinished();
             TrySubscribeOrderController();
+            InfantryRoleFormationFeature.InitializeAiTeams(Mission);
+            InfantryRoleFormationFeature.Update(Mission);
             EnsureAllFormationsHaveSolidWallBehavior();
             CombatSpacingFeature.Refresh(Mission, PreferLongestWeaponReach);
             SkirmishAndHoldFireFeature.InitializeDefaultSkirmishFormations(Mission, EnableMod, Cfg);
@@ -291,6 +293,12 @@ namespace SolidWallCohesion
                         continue;
                     }
 
+                    if (orderType == OrderType.AIControlOn)
+                    {
+                        InfantryRoleFormationFeature.InitializeDelegatedTeam(form.Team);
+                        EnsureAllFormationsHaveSolidWallBehavior();
+                    }
+
                     if (orderType == OrderType.Advance &&
                         EnableCombatSpacing &&
                         Mission != null &&
@@ -334,7 +342,10 @@ namespace SolidWallCohesion
                         _skirmishVolleyPauseUntil.Remove(form);
                         _skirmishLastPos.Remove(form);
                     }
-                    else if (orderType == OrderType.AIControlOn && !IsFormationSkirmishing(form) && form.QuerySystem != null)
+                    else if (orderType == OrderType.AIControlOn &&
+                             !InfantryRoleFormationFeature.IsRoleFormation(form) &&
+                             !IsFormationSkirmishing(form) &&
+                             form.QuerySystem != null)
                     {
                         byte ignoredManual;
                         UserManuallyDisabledSkirmish.TryRemove(form, out ignoredManual);
@@ -504,6 +515,7 @@ namespace SolidWallCohesion
             FreeFireSalvoNextSyncTime.Clear();
             FreeFireSalvoReleaseTime.Clear();
             ScavengingAgents.Clear();
+            InfantryRoleFormationFeature.Reset();
             lock (KillLossLock)
             {
                 FormationRecentKills.Clear();
@@ -628,6 +640,7 @@ namespace SolidWallCohesion
                 if (_skirmishTimer >= 0.25f)
                 {
                     _skirmishTimer = 0f;
+                    InfantryRoleFormationFeature.Update(Mission);
                     if (SkirmishingFormations.Count > 0 || (isField && (EnableAIArcherAutoSkirmish || EnableInfantryAutoSkirmish)))
                     {
                         SkirmishAndHoldFireFeature.UpdateSkirmishingFormations(
