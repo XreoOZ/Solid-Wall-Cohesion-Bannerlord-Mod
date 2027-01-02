@@ -31,10 +31,6 @@ namespace SolidWallCohesion
             TacticalWithdraw
         }
 
-        private const float VolleyEnterEdgeMin = 10.0f;
-        private const float VolleyEnterEdgeMax = 34.0f;
-        private const float VolleyAbortCloseEdge = 8.0f;
-        private const float VolleyAbortFarEdge = 39.0f;
         private const float VolleyInactivityTimeout = 5.0f;
         private const float MaxReformWaitSeconds = 2.5f;
         private const float EngagePosDeadbandSq = 1.44f; // 1.2m anti-jitter hysteresis
@@ -424,61 +420,58 @@ namespace SolidWallCohesion
                 }
                 else
                 {
-                    float throwRange = CombatSpacingFeature.GetCachedFormationThrowRange(Formation);
-                    // Break Infantry-vs-Infantry Skirmish deadlock: Attacker or advantaged side closes to 0.75 * throwRange
-                    if (FormationState.IsFormationSkirmishing(target) &&
-                        FormationAdvantageSystem.ShouldPressSkirmishDeadlock(Formation))
+                    bool hasThrowers;
+                    float rangeDeficit = GetThrowerRangeDeficit(Formation, target, out hasThrowers);
+                    if (!hasThrowers)
                     {
-                        throwRange *= 0.75f;
-                    }
-
-                    if (edgeGap > throwRange)
-                    {
-                        _skirmishActiveSince = -999f;
-                        _holdPos = WorldPosition.Invalid;
-                        _isHoldingShieldWall = underMissileThreat || withinInfantryTrigger;
-                        Vec2 approachFacing = ComputeAcyclicWallFacing(Formation, target, dirToEnemy, centerDist);
-                        float legDist = 24.0f;
-                        Vec2 engageCenter = ComputeEngagementCenter(enemyCenter, approachFacing, enemyHalfExtent, myHalfDepth, combatGap);
-                        float distToEngage = myCenter.Distance(engageCenter);
-                        Vec2 stepTarget2D = distToEngage > legDist ? (myCenter + dirToEnemy * legDist) : engageCenter;
-                        WorldPosition stepWp = MakeSafeWorldPosition(Mission.Current.Scene, stepTarget2D, Formation);
-                        CurrentOrder = MovementOrder.MovementOrderMove(stepWp);
-                        CurrentFacingOrder = FacingOrder.FacingOrderLookAtDirection(dirToEnemy);
-                        return;
-                    }
-
-                    bool justEnteredBand = _skirmishActiveSince < 0f;
-                    if (justEnteredBand || skTotalAmmo < _skirmishLastAmmoCount || Formation.QuerySystem.MakingRangedAttackRatio > 0.005f)
-                    {
-                        _skirmishActiveSince = now;
-                        _skirmishLastAmmoCount = skTotalAmmo;
-                    }
-
-                    if ((now - _skirmishActiveSince) >= 5.0f)
-                    {
-                        _skirmishActiveSince = -999f;
-                        _skirmishLastAmmoCount = -1;
                         FormationState.SetFormationSkirmishing(Formation, false);
                     }
                     else
                     {
-                        // STAY IN SHIELD WALL while throwing — never flip-flop to Line!
-                        _isHoldingShieldWall = underMissileThreat || withinInfantryTrigger || edgeGap <= 35.0f;
-                        Formation.SetFiringOrder(FiringOrder.FiringOrderFireAtWill);
-                        ReleaseShieldForThrowers(Formation);
-
-                        if (justEnteredBand)
+                        if (rangeDeficit > 0f)
                         {
+                            _skirmishActiveSince = -999f;
                             _holdPos = WorldPosition.Invalid;
+                            _isHoldingShieldWall = underMissileThreat || withinInfantryTrigger;
+                            float step = Clamp(rangeDeficit, 0.45f, 24.0f);
+                            Vec2 stepTarget2D = myCenter + dirToEnemy * step;
+                            WorldPosition stepWp = MakeSafeWorldPosition(Mission.Current.Scene, stepTarget2D, Formation);
+                            CurrentOrder = MovementOrder.MovementOrderMove(stepWp);
+                            CurrentFacingOrder = FacingOrder.FacingOrderLookAtDirection(dirToEnemy);
+                            return;
                         }
-                        WorldPosition holdWp = GetOrCreateHoldPosition(myCenter);
-                        CurrentOrder = MovementOrder.MovementOrderMove(holdWp);
-                        CurrentFacingOrder = FacingOrder.FacingOrderLookAtDirection(dirToEnemy);
-                        return;
+
+                        bool justEnteredBand = _skirmishActiveSince < 0f;
+                        if (justEnteredBand || skTotalAmmo < _skirmishLastAmmoCount || Formation.QuerySystem.MakingRangedAttackRatio > 0.005f)
+                        {
+                            _skirmishActiveSince = now;
+                            _skirmishLastAmmoCount = skTotalAmmo;
+                        }
+
+                        if ((now - _skirmishActiveSince) >= 5.0f)
+                        {
+                            _skirmishActiveSince = -999f;
+                            _skirmishLastAmmoCount = -1;
+                            FormationState.SetFormationSkirmishing(Formation, false);
+                        }
+                        else
+                        {
+                            // STAY IN SHIELD WALL while throwing — never flip-flop to Line!
+                            _isHoldingShieldWall = underMissileThreat || withinInfantryTrigger || edgeGap <= 35.0f;
+                            Formation.SetFiringOrder(FiringOrder.FiringOrderFireAtWill);
+                            ReleaseShieldForThrowers(Formation);
+
+                            if (justEnteredBand)
+                            {
+                                _holdPos = WorldPosition.Invalid;
+                            }
+                            WorldPosition holdWp = GetOrCreateHoldPosition(myCenter);
+                            CurrentOrder = MovementOrder.MovementOrderMove(holdWp);
+                            CurrentFacingOrder = FacingOrder.FacingOrderLookAtDirection(dirToEnemy);
+                            return;
+                        }
                     }
                 }
-
             }
 
             // =================================================================
@@ -616,13 +609,37 @@ namespace SolidWallCohesion
                 bool inactiveTooLong = (now - _volleyLastActiveTime) >= VolleyInactivityTimeout;
                 bool hasLos = HasTerrainLineOfSight(Mission.Current.Scene, myCenter, enemyCenter);
 
-                if (edgeGap <= VolleyAbortCloseEdge)
+                bool recentVolleyMeleeHit = (now - FormationState.GetLastFormationMeleeContactTime(Formation)) <= 2.5f;
+                bool enemyCharging = FormationState.IsFormationCharging(target) ||
+                                     Formation.QuerySystem.IsUnderCavalryChargeFromFront;
+                bool allThrowersInRange = AreAllThrownWeaponCarriersInRange(Formation, target);
+                if (recentVolleyMeleeHit || enemyCharging)
                 {
                     _volleyCompleted = true;
                     TransitionTo(WallState.EngageLine, now, myCenter);
                 }
-                else if (!hasAmmo || inactiveTooLong || edgeGap > VolleyAbortFarEdge || !hasLos || !IsSignificantTarget(target))
+                else if (!hasAmmo || inactiveTooLong || !hasLos || !IsSignificantTarget(target))
                 {
+                    _volleyCompleted = true;
+                    TransitionTo(WallState.Reform, now, myCenter);
+                }
+                else if (!allThrowersInRange)
+                {
+                    bool hasThrowers;
+                    float rangeDeficit = GetThrowerRangeDeficit(Formation, target, out hasThrowers);
+                    if (hasThrowers)
+                    {
+                        TransitionTo(WallState.Approach, now, myCenter);
+                        float step = Clamp(rangeDeficit, 0.45f, 24.0f);
+                        WorldPosition approach = MakeSafeWorldPosition(
+                            Mission.Current.Scene,
+                            myCenter + dirToEnemy * step,
+                            Formation);
+                        CurrentOrder = MovementOrder.MovementOrderMove(approach);
+                        CurrentFacingOrder = FacingOrder.FacingOrderLookAtDirection(dirToEnemy);
+                        return;
+                    }
+
                     _volleyCompleted = true;
                     TransitionTo(WallState.Reform, now, myCenter);
                 }
@@ -646,8 +663,10 @@ namespace SolidWallCohesion
                 !_clashAnchored &&
                 !_volleyCompleted &&
                 IsSignificantTarget(target) &&
-                edgeGap >= VolleyEnterEdgeMin &&
-                edgeGap <= CombatSpacingFeature.GetCachedFormationThrowRange(Formation))
+                (now - FormationState.GetLastFormationMeleeContactTime(Formation)) > 2.5f &&
+                !FormationState.IsFormationCharging(target) &&
+                !Formation.QuerySystem.IsUnderCavalryChargeFromFront &&
+                AreAllThrownWeaponCarriersInRange(Formation, target))
             {
                 int withAmmo, sampled, totalAmmo;
                 CountThrownAmmo(Formation, out withAmmo, out sampled, out totalAmmo);
@@ -833,7 +852,7 @@ namespace SolidWallCohesion
 
             // Real open space exists ahead, enemy backing up, or anti-stalemate closing -> advance cleanly along wallFacing!
             float pursuitLead = enemyBackingUp ? Math.Max(0f, enemyAwaySpeed * 1.4f) : 0f;
-            float advanceStep = Math.Max(0.45f, trueFrontGap + pursuitLead);
+            float advanceStep = Math.Max(0.45f, trueFrontGap - combatGap + pursuitLead);
             float lateralStep = Clamp(lateralOffset, -1.2f, 1.2f);
             if (!centerAligned && meleeHoldActive)
             {
@@ -1798,7 +1817,8 @@ namespace SolidWallCohesion
             for (int i = 0; i < units.Count; i++)
             {
                 Agent agent = units[i] as Agent;
-                if (agent != null && agent.IsActive() && agent.IsHuman && CountUnitThrownAmmo(agent) > 0)
+                if (agent != null && agent.IsActive() && agent.IsHuman && !agent.HasMount &&
+                    CountUnitThrownAmmo(agent) > 0)
                 {
                     return true;
                 }
@@ -1818,11 +1838,10 @@ namespace SolidWallCohesion
                 return;
             }
 
-            int step = Math.Max(1, units.Count / 20);
-            for (int i = 0; i < units.Count; i += step)
+            for (int i = 0; i < units.Count; i++)
             {
                 Agent a = units[i] as Agent;
-                if (a != null && a.IsActive() && a.IsHuman && a.Equipment != null)
+                if (a != null && a.IsActive() && a.IsHuman && !a.HasMount && a.Equipment != null)
                 {
                     sampled++;
                     int unitThrown = CountUnitThrownAmmo(a);
@@ -1864,63 +1883,139 @@ namespace SolidWallCohesion
                 return 18.0f;
             }
 
-            List<float> ranges = new List<float>(24);
-            int step = Math.Max(1, units.Count / 24);
-            for (int i = 0; i < units.Count; i += step)
+            float shortestRange = float.MaxValue;
+            for (int i = 0; i < units.Count; i++)
             {
                 Agent a = units[i] as Agent;
-                if (a == null || !a.IsActive() || !a.IsHuman || a.Equipment == null)
+                if (a == null || !a.IsActive() || !a.IsHuman || a.HasMount ||
+                    a.Equipment == null || CountUnitThrownAmmo(a) <= 0)
                 {
                     continue;
                 }
 
-                float bestSpeed = 0f;
-                for (EquipmentIndex s = EquipmentIndex.Weapon0; s <= EquipmentIndex.Weapon3; s++)
+                float range = GetUnitDynamicThrowRange(a);
+                if (range > 0f && range < shortestRange)
                 {
-                    MissionWeapon w = a.Equipment[s];
-                    if (!IsThrownWeapon(w))
+                    shortestRange = range;
+                }
+            }
+
+            return shortestRange == float.MaxValue ? 18.0f : shortestRange;
+        }
+
+        internal static bool AreAllThrownWeaponCarriersInRange(Formation form, Formation target)
+        {
+            bool hasThrowers;
+            return GetThrowerRangeDeficit(form, target, out hasThrowers) <= 0f && hasThrowers;
+        }
+
+        internal static bool IsThrownWeaponInRange(Agent agent, Formation target)
+        {
+            if (agent == null || !agent.IsActive() || !agent.IsHuman || agent.HasMount ||
+                target == null || CountUnitThrownAmmo(agent) <= 0)
+            {
+                return false;
+            }
+
+            float range = GetUnitDynamicThrowRange(agent);
+            Vec2 toTarget = target.CachedAveragePosition - agent.Position.AsVec2;
+            float centerDistance = toTarget.Length;
+            if (range <= 0f || centerDistance <= 0.01f)
+            {
+                return centerDistance <= 0.01f && range > 0f;
+            }
+
+            float targetEdgeDistance = Math.Max(
+                0f,
+                centerDistance - ComputeDirectionalHalfExtent(target, toTarget / centerDistance));
+            return targetEdgeDistance <= range;
+        }
+
+        internal static float GetThrowerRangeDeficit(Formation form, Formation target, out bool hasThrowers)
+        {
+            hasThrowers = false;
+            if (form == null || target == null)
+            {
+                return 0f;
+            }
+
+            var units = form.UnitsWithoutLooseDetachedOnes;
+            if (units == null)
+            {
+                return 0f;
+            }
+
+            float maxDeficit = 0f;
+            for (int i = 0; i < units.Count; i++)
+            {
+                Agent agent = units[i] as Agent;
+                if (agent == null || !agent.IsActive() || !agent.IsHuman || agent.HasMount ||
+                    CountUnitThrownAmmo(agent) <= 0)
+                {
+                    continue;
+                }
+
+                float range = GetUnitDynamicThrowRange(agent);
+                if (range <= 0f)
+                {
+                    continue;
+                }
+
+                hasThrowers = true;
+                Vec2 toTarget = target.CachedAveragePosition - agent.Position.AsVec2;
+                float centerDistance = toTarget.Length;
+                float targetEdgeDistance = centerDistance <= 0.01f
+                    ? 0f
+                    : Math.Max(0f, centerDistance - ComputeDirectionalHalfExtent(target, toTarget / centerDistance));
+                maxDeficit = Math.Max(maxDeficit, targetEdgeDistance - range);
+            }
+
+            return maxDeficit;
+        }
+
+        private static float GetUnitDynamicThrowRange(Agent agent)
+        {
+            if (agent == null || agent.Equipment == null)
+            {
+                return 0f;
+            }
+
+            for (EquipmentIndex slot = EquipmentIndex.Weapon0; slot <= EquipmentIndex.Weapon3; slot++)
+            {
+                MissionWeapon weapon = agent.Equipment[slot];
+                if (!IsThrownWeapon(weapon))
+                {
+                    continue;
+                }
+
+                int speed = 0;
+                if (weapon.CurrentUsageItem != null && weapon.CurrentUsageItem.IsConsumable &&
+                    weapon.CurrentUsageItem.IsRangedWeapon && weapon.CurrentUsageItem.MissileSpeed > 0)
+                {
+                    speed = weapon.CurrentUsageItem.MissileSpeed;
+                }
+                else if (weapon.Item != null && weapon.Item.Weapons != null)
+                {
+                    for (int i = 0; i < weapon.Item.Weapons.Count; i++)
                     {
-                        continue;
-                    }
-                    int spd = 0;
-                    if (w.CurrentUsageItem != null && w.CurrentUsageItem.IsConsumable && w.CurrentUsageItem.IsRangedWeapon && w.CurrentUsageItem.MissileSpeed > 0)
-                    {
-                        spd = w.CurrentUsageItem.MissileSpeed;
-                    }
-                    else if (w.Item != null && w.Item.Weapons != null)
-                    {
-                        for (int wi = 0; wi < w.Item.Weapons.Count; wi++)
+                        WeaponComponentData component = weapon.Item.Weapons[i];
+                        if (component != null && component.IsConsumable && component.IsRangedWeapon &&
+                            component.MissileSpeed > speed)
                         {
-                            WeaponComponentData wcd = w.Item.Weapons[wi];
-                            if (wcd != null && wcd.IsConsumable && wcd.IsRangedWeapon && wcd.MissileSpeed > spd)
-                            {
-                                spd = wcd.MissileSpeed;
-                            }
+                            speed = component.MissileSpeed;
                         }
                     }
-                    if (spd <= 0)
-                    {
-                        spd = 22;
-                    }
-                    if (spd > bestSpeed)
-                    {
-                        bestSpeed = spd;
-                    }
                 }
 
-                if (bestSpeed > 0f)
+                if (speed <= 0)
                 {
-                    ranges.Add(Clamp(bestSpeed * 0.85f, 12.0f, 30.0f));
+                    speed = 22;
                 }
+
+                return Clamp(speed * 0.85f, 12.0f, 30.0f);
             }
 
-            if (ranges.Count == 0)
-            {
-                return 18.0f;
-            }
-
-            ranges.Sort();
-            return ranges[ranges.Count / 2];
+            return 0f;
         }
 
         internal static int CountUnitThrownAmmo(Agent a)
@@ -1989,12 +2084,7 @@ namespace SolidWallCohesion
                         act == Agent.ActionCodeType.Guard ||
                         act == Agent.ActionCodeType.Other)
                     {
-                        Agent tgt = a.GetTargetAgent();
-                        bool inCloseMelee = tgt != null && tgt.IsActive() && a.Position.AsVec2.DistanceSquared(tgt.Position.AsVec2) <= 20.25f;
-                        if (!inCloseMelee)
-                        {
-                            a.TryToWieldWeaponInSlot(thrownSlot, Agent.WeaponWieldActionType.WithAnimation, false);
-                        }
+                        a.TryToWieldWeaponInSlot(thrownSlot, Agent.WeaponWieldActionType.WithAnimation, false);
                     }
                 }
             }

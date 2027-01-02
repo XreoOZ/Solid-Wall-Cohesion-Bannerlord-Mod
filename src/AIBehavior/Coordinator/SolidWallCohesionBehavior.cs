@@ -912,8 +912,9 @@ namespace SolidWallCohesion
                 }
                 else
                 {
-                    float throwRange = CombatSpacingFeature.GetCachedFormationThrowRange(form);
-                    if (trueFrontGap <= throwRange)
+                    bool hasThrowers;
+                    float rangeDeficit = BehaviorSolidWallInfantry.GetThrowerRangeDeficit(form, enemy, out hasThrowers);
+                    if (hasThrowers && rangeDeficit <= 0f)
                     {
                         // Hold ground and deplete throwables (ZERO backpedal / ZERO maju-mundur!)
                         BehaviorSolidWallInfantry.ReleaseShieldForThrowers(form);
@@ -929,6 +930,19 @@ namespace SolidWallCohesion
                                 form.SetFacingOrder(FacingOrder.FacingOrderLookAtDirection(wallFacing));
                                 _playerEngageLastPos[form] = holdWp;
                             }
+                        }
+                        return;
+                    }
+                    else if (hasThrowers)
+                    {
+                        float step = Math.Max(0.40f, Math.Min(24.0f, rangeDeficit));
+                        Vec2 throwPosition = myCenter + dir * step;
+                        WorldPosition throwWp = BehaviorSolidWallInfantry.MakeSafeWorldPosition(Mission.Scene, throwPosition, form);
+                        if (throwWp.IsValid && throwWp.GetNavMesh() != UIntPtr.Zero)
+                        {
+                            form.SetMovementOrder(MovementOrder.MovementOrderMove(throwWp));
+                            form.SetFacingOrder(FacingOrder.FacingOrderLookAtDirection(wallFacing));
+                            _playerEngageLastPos[form] = throwWp;
                         }
                         return;
                     }
@@ -1008,7 +1022,7 @@ namespace SolidWallCohesion
             }
 
             float pursuitLead = enemyBackingUp ? Math.Max(0f, enemyAwaySpeed * 1.5f) : 0f;
-            float advanceStep = Math.Max(0.40f, trueFrontGap + pursuitLead);
+            float advanceStep = Math.Max(0.40f, trueFrontGap - combatGap + pursuitLead);
 
             Vec2 engageCenter = myCenter + wallFacing * advanceStep;
 

@@ -7,7 +7,7 @@ A single-player Mount & Blade II: Bannerlord mod focused on infantry cohesion, m
 - **Disciplined AI infantry:** Advances in formation instead of making chaotic charges, adjusts formation width and rank depth, raises Shield Wall when threatened, and uses weapon spacing and spear/sword selection.
 - **Frontline defense:** Adds anti-charge wall effects, anti-wrap width bracing, organic frontline movement, and capped tactical withdrawals when infantry is flanked or losing badly.
 - **Infantry behavior groups:** Eligible infantry use a Frontliner/Anchor and up to two Flankers; there is no separate Skirmisher regiment. Allocation ignores enemy troop counts and targets 90% Frontliner and 10% Flankers, rounded to whole troops and split across available Flanker formations. Enemy roles split at deployment; player roles split only after Delegate Command (F6) gives the formation to AI. The Frontliner targets the enemy Frontliner first and falls back to another enemy formation only if none exists.
-- **Infantry battle phases:** Frontliners throw available throwables in Shield Wall before engaging; Fall Back keeps the formation facing the enemy in Shield Wall. The anti-charge damage bonus is suppressed when both Frontliners are in Shield Wall.
+- **Infantry battle phases:** Throwable carriers keep the Shield Wall and begin volleys only when every carrier, including rear ranks, is within its own estimated throw range. Fall Back keeps the formation facing the enemy in Shield Wall. The anti-charge damage bonus is suppressed when both Frontliners are in Shield Wall.
 - **Infantry ranks:** Active infantry lines are kept at three ranks minimum when troop count and formation constraints allow; shield users are sorted ahead of non-shield users.
 - **Infantry AI diagnostics:** Shows a movable, read-only status panel for both sides' infantry regiments and role labels above role formation counts on battlefield markers.
 - **Archer and projectile tactics:** Coordinates archer volleys and Fire-at-Will releases, screens archers with infantry, manages archer skirmish distance and retreat, and prevents infantry with thrown weapons from kiting.
@@ -22,7 +22,8 @@ A single-player Mount & Blade II: Bannerlord mod focused on infantry cohesion, m
 - Limited custom infantry roles to Frontliner and Flanker, with fixed 90/10 Frontliner-to-Flanker allocation regardless of enemy troop count.
 - Kept Flankers at the Anchor's wings until Anchor contact, then advanced them in Shield Wall to attack the enemy line's front corner.
 - Enforced three-rank infantry lines, shield-first rank sorting, and reduced repeated per-agent movement-order lookups.
-- Moved infantry engagement spacing 1.5 m closer and widened the regiment action/status panel.
+- Used each carrier's throw range to position volleys for the whole formation, including rear ranks; tied melee approach spacing to equipped weapon reach.
+- Widened the regiment action/status panel.
 
 ### 2026-12-31
 
@@ -43,7 +44,7 @@ The launcher still loads one module and one DLL. All AI logic lives under `src/A
 
 ## Configuration
 
-Open **Mod Options -> Solid Wall & Morale Realism**. Each setting's MCM tooltip explains what it changes and how it interacts with the related settings. With **Use Longest Weapon Reach** enabled, **Weapon-Reach Spacing** samples equipped melee weapons for formation positioning; when disabled, it uses currently wielded melee weapons instead. Vanilla or RBM remains responsible for choosing attack range and weapon use. Infantry movement does not stop at an added 5–8 m melee threshold: melee hits and the advantage-based no-hit timing govern when the formation holds or presses again. **Frontline Outnumber Ratio** governs local morale shock/regrouping based on nearby and support-zone ally counts; **Global Rout: Enemy Ratio** can rout a whole side when the opposing side has the configured multiple of active, non-retreating troops. Settings are grouped by feature: General, Infantry AI, Cohesion & Morale, Overwhelm & Rout, Formations & Defense, Frontline Tactics, Archers & Skirmish, and HUD & Audio.
+Open **Mod Options -> Solid Wall & Morale Realism**. Each setting's MCM tooltip explains what it changes and how it interacts with the related settings. With **Use Longest Weapon Reach** enabled, melee approach spacing uses sampled equipped-weapon reach; when disabled, it uses currently wielded melee weapons instead. Vanilla or RBM remains responsible for choosing which weapon to wield. Throwing approach uses each eligible carrier's estimated range, so the farthest carrier governs when the formation is ready to throw. Infantry movement does not stop at an added 5–8 m melee threshold: melee hits and the advantage-based no-hit timing govern when the formation holds or presses again. **Frontline Outnumber Ratio** governs local morale shock/regrouping based on nearby and support-zone ally counts; **Global Rout: Enemy Ratio** can rout a whole side when the opposing side has the configured multiple of active, non-retreating troops. Settings are grouped by feature: General, Infantry AI, Cohesion & Morale, Overwhelm & Rout, Formations & Defense, Frontline Tactics, Archers & Skirmish, and HUD & Audio.
 
 ## Local Advantage / Disadvantage
 

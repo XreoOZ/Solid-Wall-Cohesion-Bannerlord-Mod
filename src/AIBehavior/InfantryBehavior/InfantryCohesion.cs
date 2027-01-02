@@ -289,9 +289,7 @@ namespace SolidWallCohesion
                                 formation.QuerySystem.ClosestSignificantlyLargeEnemyFormation.Formation != null)
                             {
                                 Formation closeEnemy = formation.QuerySystem.ClosestSignificantlyLargeEnemyFormation.Formation;
-                                float throwRange = CombatSpacingFeature.GetCachedFormationThrowRange(formation) + Math.Max(4.0f, closeEnemy.Depth * 0.5f + 4.0f);
-                                Vec2 closeEnemyPos = closeEnemy.CachedAveragePosition;
-                                if (agent.Position.AsVec2.DistanceSquared(closeEnemyPos) <= throwRange * throwRange)
+                                if (BehaviorSolidWallInfantry.IsThrownWeaponInRange(agent, closeEnemy))
                                 {
                                     EquipmentIndex thrownSlot = BehaviorSolidWallInfantry.FindThrownWeaponSlotWithAmmo(agent);
                                     if (thrownSlot != EquipmentIndex.None)
@@ -304,12 +302,7 @@ namespace SolidWallCohesion
                                                 act == Agent.ActionCodeType.Guard ||
                                                 act == Agent.ActionCodeType.Other)
                                             {
-                                                Agent tgt = agent.GetTargetAgent();
-                                                bool inCloseMelee = tgt != null && tgt.IsActive() && agent.Position.AsVec2.DistanceSquared(tgt.Position.AsVec2) <= 20.25f;
-                                                if (!inCloseMelee)
-                                                {
-                                                    agent.TryToWieldWeaponInSlot(thrownSlot, Agent.WeaponWieldActionType.WithAnimation, false);
-                                                }
+                                                agent.TryToWieldWeaponInSlot(thrownSlot, Agent.WeaponWieldActionType.WithAnimation, false);
                                             }
                                         }
                                     }
