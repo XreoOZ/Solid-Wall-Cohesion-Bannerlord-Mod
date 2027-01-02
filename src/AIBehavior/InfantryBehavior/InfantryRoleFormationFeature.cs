@@ -194,7 +194,7 @@ namespace SolidWallCohesion
             for (int i = 0; i < teams.Count; i++)
             {
                 Team team = teams[i];
-                if (team != null && team.IsValid)
+                if (team != null && team.IsValid && IsEnemySideAI(team))
                 {
                     TryInitializeTeam(team);
                 }
@@ -204,7 +204,8 @@ namespace SolidWallCohesion
         internal static void InitializeDelegatedTeam(Team team)
         {
             if (team == null || !team.IsValid || Mission.Current == null ||
-                !Mission.Current.IsFieldBattle || !Mission.Current.IsDeploymentFinished)
+                !Mission.Current.IsFieldBattle || !Mission.Current.IsDeploymentFinished ||
+                (!team.IsPlayerTeam && !IsEnemySideAI(team)))
             {
                 return;
             }
@@ -224,6 +225,12 @@ namespace SolidWallCohesion
         {
             lock (Sync)
             {
+                if (!IsEnemySideAI(team) &&
+                    !(team != null && team.IsPlayerTeam && DelegatedTeams.Contains(team)))
+                {
+                    return;
+                }
+
                 if (InitializedTeams.Contains(team))
                 {
                     DelegatedTeams.Remove(team);
@@ -264,7 +271,7 @@ namespace SolidWallCohesion
                 DelegatedTeams.Remove(team);
                 int roleUnitCount = Math.Min(
                     eligibleUnits.Count - 1,
-                    Math.Max(MaximumFlankerFormations, (int)Math.Ceiling(eligibleUnits.Count * 0.10f)));
+                    (int)Math.Round(eligibleUnits.Count * 0.10f, MidpointRounding.AwayFromZero));
                 if (roleUnitCount <= 0)
                 {
                     return;

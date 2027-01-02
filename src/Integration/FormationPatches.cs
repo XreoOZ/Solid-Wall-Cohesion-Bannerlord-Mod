@@ -382,20 +382,14 @@ namespace SolidWallCohesion
                     return;
                 }
 
-                // Respect RBM / Vanilla defensive tactics while enemy is still far (> 22m),
-                // BUT once an opposing formation closes within 22m, BehaviorSolidWallInfantry takes over
-                // to stand its ground and engage cleanly — NEVER giving in / backpedaling endlessly!
-                bool enemyCloseToEngage = false;
+                // Leave approach timing to native AI signals instead of taking over at a fixed distance.
                 Formation closestEnemy = BehaviorSolidWallInfantry.FindPrimaryEnemyFormation(form);
-                if (closestEnemy != null && closestEnemy.CountOfUnits > 0)
-                {
-                    float distSq = form.CachedAveragePosition.DistanceSquared(closestEnemy.CachedAveragePosition);
-                    float engageTakeoverRange = 22.0f + Math.Max(0f, form.Depth * 0.5f) + Math.Max(0f, closestEnemy.Depth * 0.5f);
-                    if (distSq <= engageTakeoverRange * engageTakeoverRange)
-                    {
-                        enemyCloseToEngage = true;
-                    }
-                }
+                bool nativeCombatSignal =
+                    Mission.Current.CurrentTime - FormationState.GetLastFormationMeleeContactTime(form) <= 2.5f ||
+                    form.QuerySystem.IsUnderCavalryChargeFromFront ||
+                    (closestEnemy != null &&
+                     closestEnemy.CountOfUnits > 0 &&
+                     FormationState.IsFormationCharging(closestEnemy));
 
                 bool isFullRetreat = false;
                 for (int i = 0; i < behaviors.Count; i++)
@@ -410,14 +404,14 @@ namespace SolidWallCohesion
 
                 bool forcePushUnderArchers = FormationState.ShouldInfantryPushUnderArchers(form);
                 bool equalOrAdvantaged = PreventEqualDefenderRetreatTacticPatch.IsTeamEqualOrAdvantaged(form.Team);
-                bool tacticWantsDefense = !enemyCloseToEngage && !forcePushUnderArchers && !equalOrAdvantaged && maxDefendWeight > 0.5f && maxDefendWeight >= maxOffenseWeight;
+                bool tacticWantsDefense = !nativeCombatSignal && !forcePushUnderArchers && !equalOrAdvantaged && maxDefendWeight > 0.5f && maxDefendWeight >= maxOffenseWeight;
                 if (tacticWantsDefense || isFullRetreat)
                 {
                     solidWall.WeightFactor = 0f;
                 }
                 else
                 {
-                    // Commander wants to attack OR enemy closed within 22m -> BehaviorSolidWallInfantry cleanly takes ownership!
+                    // Commander intent or native combat signals let BehaviorSolidWallInfantry take ownership.
                     for (int i = 0; i < behaviors.Count; i++)
                     {
                         BehaviorComponent b = behaviors[i];

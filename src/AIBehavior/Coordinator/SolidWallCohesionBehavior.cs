@@ -162,7 +162,6 @@ namespace SolidWallCohesion
         private readonly Dictionary<Formation, Agent> _formationAnchors = new Dictionary<Formation, Agent>();
         private readonly HashSet<Formation> _playerEngagingFormations = new HashSet<Formation>();
         private readonly Dictionary<Formation, WorldPosition> _playerEngageLastPos = new Dictionary<Formation, WorldPosition>();
-        private readonly Dictionary<Formation, float> _playerEngageHoldStart = new Dictionary<Formation, float>();
         private readonly HashSet<Formation> _playerClashAnchored = new HashSet<Formation>();
         private readonly Dictionary<Formation, float> _playerClashLastContact = new Dictionary<Formation, float>();
         private readonly Dictionary<Formation, float> _skirmishVolleyPauseUntil = new Dictionary<Formation, float>();
@@ -340,7 +339,6 @@ namespace SolidWallCohesion
                     {
                         _playerEngagingFormations.Remove(form);
                         _playerEngageLastPos.Remove(form);
-                        _playerEngageHoldStart.Remove(form);
                         _playerClashAnchored.Remove(form);
                         _playerClashLastContact.Remove(form);
                     }
@@ -497,7 +495,6 @@ namespace SolidWallCohesion
             _formationManagement.Reset();
             _playerEngagingFormations.Clear();
             _playerEngageLastPos.Clear();
-            _playerEngageHoldStart.Clear();
             _playerClashAnchored.Clear();
             _playerClashLastContact.Clear();
             _skirmishVolleyPauseUntil.Clear();
@@ -847,7 +844,6 @@ namespace SolidWallCohesion
                 {
                     _playerEngagingFormations.Remove(toRemove[i]);
                     _playerEngageLastPos.Remove(toRemove[i]);
-                    _playerEngageHoldStart.Remove(toRemove[i]);
                     _playerClashAnchored.Remove(toRemove[i]);
                     _playerClashLastContact.Remove(toRemove[i]);
                 }
@@ -907,10 +903,10 @@ namespace SolidWallCohesion
 
             if (IsFormationSkirmishing(form))
             {
+                bool recentSkirmishMeleeHit = (now - GetLastFormationMeleeContactTime(form)) <= 2.5f;
                 if (!BehaviorSolidWallInfantry.HasThrownAmmoRemaining(form) ||
-                    IsFormationEngagedInMelee(form, now) ||
-                    trueFrontGap <= 10.0f ||
-                    (IsFormationCharging(enemy) && trueFrontGap <= 22.0f))
+                    recentSkirmishMeleeHit ||
+                    IsFormationCharging(enemy))
                 {
                     SetFormationSkirmishing(form, false);
                 }
@@ -941,8 +937,10 @@ namespace SolidWallCohesion
 
             // MELEE ANCHOR TRACKING FOR PLAYER ENGAGE:
             // Only freezes FACING (prevents X-crossing during clash) — NEVER dead-freezes forward movement
-            // when only 2 soldiers touched in the center while the rest of the wall is still 2-3m away!
+            // when only center soldiers touch while the rest of the wall is not yet aligned.
             bool recentMeleeHit = (now - GetLastFormationMeleeContactTime(form)) <= 2.5f;
+            bool meleeHoldActive = now - GetLastFormationMeleeContactTime(form) <=
+                                   FormationAdvantageSystem.GetNoHitAdvanceDelay(form);
             bool hasContact = recentMeleeHit && BehaviorSolidWallInfantry.HasActiveFrontlineContact(form, 1.65f);
             if (hasContact)
             {
@@ -953,7 +951,7 @@ namespace SolidWallCohesion
             {
                 float lastC;
                 _playerClashLastContact.TryGetValue(form, out lastC);
-                if ((now - lastC) >= 1.5f || trueFrontGap > combatGap + 0.85f)
+                if ((now - lastC) >= 1.5f)
                 {
                     _playerClashAnchored.Remove(form);
                 }
@@ -966,44 +964,10 @@ namespace SolidWallCohesion
 
             // Detect if the enemy is genuinely backing away (ignore knockback/shuffle jitter when already chest-to-chest!)
             float enemyAwaySpeed = Vec2.DotProduct(enemy.CachedCurrentVelocity, wallFacing);
-            bool enemyBackingUp = enemyAwaySpeed > 0.45f && trueFrontGap > combatGap;
+            bool enemyBackingUp = enemyAwaySpeed > 0.45f && !recentMeleeHit;
 
-            Vec2 relVel = enemy.CachedCurrentVelocity - form.CachedCurrentVelocity;
-            float closingSpeed = Math.Max(0f, -Vec2.DotProduct(relVel, wallFacing));
-            float brakeMargin = enemyBackingUp ? 0f : Math.Max(0f, Math.Min(0.45f, closingSpeed * 0.16f));
-
-            // Self-correcting Anti-Stalemate for Player Engage:
-            // Start the no-hit timer as soon as the front lines enter the engagement band;
-            // otherwise the hold condition can prevent the timer from ever starting.
-            bool insideEngagementBand = trueFrontGap <= combatGap + 2.0f;
-            if (insideEngagementBand)
-            {
-                if (!_playerEngageHoldStart.ContainsKey(form))
-                {
-                    _playerEngageHoldStart[form] = now;
-                }
-            }
-            else
-            {
-                _playerEngageHoldStart.Remove(form);
-            }
-
-            float effectiveCombatGap = combatGap;
-            float holdStart;
-            if (_playerEngageHoldStart.TryGetValue(form, out holdStart) && insideEngagementBand)
-            {
-                float lastAttack = GetLastFormationMeleeAttackTime(form);
-                float drySeconds = now - Math.Max(holdStart, lastAttack);
-                if (drySeconds >= FormationAdvantageSystem.GetNoHitAdvanceDelay(form))
-                {
-                    effectiveCombatGap = 0.35f;
-                }
-            }
-
-            float pushThreshold = effectiveCombatGap + Math.Max(0.15f, brakeMargin);
-
-            // Hold ONLY when enemy is NOT backing away AND we are already inside melee strike reach
-            if (!enemyBackingUp && trueFrontGap <= pushThreshold)
+            // Hold only after the game reports an actual melee hit, not at a hand-picked gap.
+            if (!enemyBackingUp && meleeHoldActive)
             {
                 WorldPosition curLast;
                 bool hadLast = _playerEngageLastPos.TryGetValue(form, out curLast);
@@ -1043,20 +1007,8 @@ namespace SolidWallCohesion
                 return;
             }
 
-            bool isStalematePush = effectiveCombatGap < combatGap - 0.05f;
-            float pursuitLead = enemyBackingUp ? Math.Min(5.0f, enemyAwaySpeed * 1.5f + 1.2f) : 0f;
-            float advanceStep = Math.Max(0.40f, (trueFrontGap - effectiveCombatGap) + pursuitLead);
-
-            // When far away (> 6m), keep waypoint well ahead so formation marches at full speed without premature deceleration
-            if (trueFrontGap > 6.0f)
-            {
-                advanceStep = Math.Max(advanceStep, Math.Min(16.0f, trueFrontGap));
-            }
-            else if (trueFrontGap <= 5.0f && !enemyBackingUp)
-            {
-                // Steady Shield Wall press rank-by-rank (never surge past the enemy line like Charge!)
-                advanceStep = Math.Min(1.2f, advanceStep);
-            }
+            float pursuitLead = enemyBackingUp ? Math.Max(0f, enemyAwaySpeed * 1.5f) : 0f;
+            float advanceStep = Math.Max(0.40f, trueFrontGap + pursuitLead);
 
             Vec2 engageCenter = myCenter + wallFacing * advanceStep;
 
@@ -1067,7 +1019,7 @@ namespace SolidWallCohesion
                 // Never pull an already-advanced Engage waypoint backward
                 return;
             }
-            float deadbandSq = (isStalematePush || enemyBackingUp) ? 0.16f : 1.00f;
+            float deadbandSq = enemyBackingUp || meleeHoldActive ? 0.16f : 1.00f;
             if (!hasLast || !lastWp.IsValid || lastWp.AsVec2.DistanceSquared(engageCenter) > deadbandSq)
             {
                 WorldPosition newWp = BehaviorSolidWallInfantry.MakeSafeWorldPosition(Mission.Scene, engageCenter, form);

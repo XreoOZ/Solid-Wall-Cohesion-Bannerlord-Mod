@@ -126,7 +126,7 @@ namespace SolidWallCohesion
             set { if (_keepSplitRegimentsOnDelegate != value) { _keepSplitRegimentsOnDelegate = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyBool("Weapon-Reach Spacing", HintText = "ON: infantry formations advance to calculated melee reach. If no melee hit lands after reaching it, they press closer to about 0.35 m after a short delay. Retreat, skirmish, archer-screen, and anti-bait behavior still take priority. Applies to AI and player-directed infantry. OFF: disables this custom spacing.", Order = 4, RequireRestart = false)]
+        [SettingPropertyBool("Weapon-Reach Spacing", HintText = "ON: uses sampled melee weapon reach for formation positioning. Bannerlord or RBM controls attack range; infantry hold and press based on actual melee-hit signals and the advantage-based no-hit delay, not a fixed close-range distance. Applies to AI and player-directed infantry. OFF: disables this custom spacing.", Order = 4, RequireRestart = false)]
         [SettingPropertyGroup("2. Infantry AI", GroupOrder = 1)]
         public bool EnableCombatSpacing
         {
@@ -150,7 +150,7 @@ namespace SolidWallCohesion
             set { if (_aiInfantryAdvanceInsteadOfCharge != value) { _aiInfantryAdvanceInsteadOfCharge = value; OnPropertyChanged(); } }
         }
 
-        [SettingPropertyBool("Use Longest Weapon Reach", HintText = "ON: calculate formation spacing from each sampled front-rank soldier's longest equipped melee weapon, even if Bannerlord currently has another weapon drawn. The chosen reach lets at least 80% of the sampled front line attack from that distance. OFF: use the currently wielded melee weapon, or the longest carried melee weapon if none is drawn. Bannerlord still chooses and switches weapons.", Order = 6, RequireRestart = false)]
+        [SettingPropertyBool("Use Longest Weapon Reach", HintText = "ON: calculate formation positioning from each sampled front-rank soldier's longest equipped melee weapon, even if Bannerlord currently has another weapon drawn. The reach is chosen so at least 80% of the sampled front line can use it for positioning. OFF: use the currently wielded melee weapon, or the longest carried melee weapon if none is drawn. Bannerlord still chooses and switches weapons.", Order = 6, RequireRestart = false)]
         [SettingPropertyGroup("2. Infantry AI", GroupOrder = 1)]
         public bool PreferLongestMeleeWeapon
         {

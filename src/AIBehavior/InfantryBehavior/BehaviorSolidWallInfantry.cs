@@ -48,7 +48,6 @@ namespace SolidWallCohesion
         private WorldPosition _withdrawTargetPos = WorldPosition.Invalid;
         private Vec2 _lastCommittedFacing = Vec2.Invalid;
         private float _stateStartTime;
-        private float _engageHoldStartTime = -999f;
         private float _volleyLastActiveTime;
         private int _volleyLastAmmoCount;
         private bool _volleyCompleted;
@@ -101,7 +100,6 @@ namespace SolidWallCohesion
             _lastCommittedMovePos = WorldPosition.Invalid;
             _withdrawTargetPos = WorldPosition.Invalid;
             _lastCommittedFacing = Vec2.Invalid;
-            _engageHoldStartTime = -999f;
             _clashAnchored = false;
             _clashAnchorLastContactTime = -999f;
             _withdrawStartTime = -999f;
@@ -374,7 +372,7 @@ namespace SolidWallCohesion
             float edgeGap = Math.Max(0f, centerDist - myHalfDepth - enemyHalfExtent);
 
             // Brace immediately if cavalry is charging directly into our front
-            if (Formation.QuerySystem.IsUnderCavalryChargeFromFront && edgeGap > 6.0f)
+            if (Formation.QuerySystem.IsUnderCavalryChargeFromFront)
             {
                 _isHoldingShieldWall = true;
                 WorldPosition bracePos = MakeSafeWorldPosition(Mission.Current.Scene, myCenter, Formation);
@@ -407,8 +405,8 @@ namespace SolidWallCohesion
             // INFANTRY AUTO-SKIRMISH (HOLD & THROW IN SHIELD WALL — 50% THRESHOLD!):
             // Requires >= 50% of sampled soldiers carrying throwables.
             // Keeps Shield Wall intact while throwing (ZERO flip-flop to Line!).
-            // Immediately turns OFF on: <50% throwers, enemy Charging <= 22m, edgeGap <= 10m,
-            // actual melee engagement, or 5.0s zero-throw timeout (breaks Inf-vs-Inf deadlock!).
+            // Immediately turns OFF on: <50% throwers, an enemy charge, actual melee engagement,
+            // or 5.0s zero-throw timeout (breaks Inf-vs-Inf deadlock!).
             // Remaining throwers can STILL throw inside Shield Wall afterward!
             // =================================================================
             if (FormationState.IsFormationSkirmishing(Formation))
@@ -416,8 +414,9 @@ namespace SolidWallCohesion
                 int skWithAmmo, skSampled, skTotalAmmo;
                 CountThrownAmmo(Formation, out skWithAmmo, out skSampled, out skTotalAmmo);
                 bool hasRemaining = skSampled > 0 && skWithAmmo > 0 && (skWithAmmo * 100 >= skSampled * 50);
-                bool enemyChargingClose = FormationState.IsFormationCharging(target) && edgeGap <= 22.0f;
-                if (!hasRemaining || enemyChargingClose || edgeGap <= 10.0f || FormationState.IsFormationEngagedInMelee(Formation, now))
+                bool enemyCharging = FormationState.IsFormationCharging(target);
+                bool recentSkirmishMeleeHit = (now - FormationState.GetLastFormationMeleeContactTime(Formation)) <= 2.5f;
+                if (!hasRemaining || enemyCharging || recentSkirmishMeleeHit)
                 {
                     _skirmishActiveSince = -999f;
                     _skirmishLastAmmoCount = -1;
@@ -513,9 +512,12 @@ namespace SolidWallCohesion
             // =================================================================
             // MELEE ANCHOR LOCK (ELIMINATES SCISSOR-BLADE "X" CROSSING & 3.4m STARE-DOWN!):
             // Only anchor once melee hits have ACTUALLY landed (recentMeleeHit) AND soldiers are within 1.65m!
-            // Unlocks cleanly when contact drops for >= 1.5s or gap widens past combatGap + 1.2m.
+            // Unlocks cleanly when native melee contact stops for at least 1.5s.
             // =================================================================
-            bool recentMeleeHit = (now - FormationState.GetLastFormationMeleeContactTime(Formation)) <= 2.5f;
+            float lastMeleeContactTime = FormationState.GetLastFormationMeleeContactTime(Formation);
+            bool recentMeleeHit = now - lastMeleeContactTime <= 2.5f;
+            bool meleeHoldActive = now - lastMeleeContactTime <=
+                                   FormationAdvantageSystem.GetNoHitAdvanceDelay(Formation);
             bool hasPhysicalMeleeContact = recentMeleeHit && HasActiveFrontlineContact(Formation, 1.65f);
             if (hasPhysicalMeleeContact)
             {
@@ -536,7 +538,7 @@ namespace SolidWallCohesion
             else if (_clashAnchored)
             {
                 float sinceContact = now - _clashAnchorLastContactTime;
-                if (sinceContact >= 1.5f || edgeGap > combatGap + 1.2f)
+                if (sinceContact >= 1.5f)
                 {
                     _clashAnchored = false;
                 }
@@ -796,45 +798,9 @@ namespace SolidWallCohesion
                 return;
             }
 
-            bool enemyBackingUp = !atClearDisadvantage && enemyAwaySpeed > 0.45f && trueFrontGap > combatGap;
+            bool enemyBackingUp = !atClearDisadvantage && enemyAwaySpeed > 0.45f && !recentMeleeHit;
 
-            Vec2 relVel = target.CachedCurrentVelocity - Formation.CachedCurrentVelocity;
-            float closingSpeed = Math.Max(0f, -Vec2.DotProduct(relVel, wallFacing));
-            float brakeMargin = enemyBackingUp ? 0f : Clamp(closingSpeed * 0.16f, 0f, 0.45f);
-
-            // SELF-CORRECTING ANTI-STALEMATE PRESSURE (fixes short-weapon vs long-spear deadlocks!):
-            // Tracks when THIS formation actually LANDED melee hits (NOT when enemy long spears poked us!).
-            // If standing face-to-face without landing a hit, press sooner when equal or stronger
-            // so short-weapon soldiers close the gap and fight back.
-            if (trueFrontGap <= combatGap + 2.0f)
-            {
-                if (_engageHoldStartTime < 0f)
-                {
-                    _engageHoldStartTime = now;
-                }
-            }
-            else
-            {
-                _engageHoldStartTime = -999f;
-            }
-
-            float effectiveCombatGap = combatGap;
-            if (trueFrontGap <= combatGap + 2.0f)
-            {
-                float lastAttack = FormationState.GetLastFormationMeleeAttackTime(Formation);
-                float drySeconds = now - Math.Max(_engageHoldStartTime, lastAttack);
-                float stalemateDelay = FormationAdvantageSystem.GetNoHitAdvanceDelay(Formation);
-                if (drySeconds >= stalemateDelay)
-                {
-                    effectiveCombatGap = 0.0f;
-                }
-            }
-
-            // Hysteresis gate:
-            //  - Stand your ground (NEVER give in / backpedal) while trueFrontGap <= effectiveCombatGap + 0.15m (and enemy isn't retreating)
-            //  - Advance forward cleanly whenever space opens up, enemy backs away, or anti-stalemate closes the gap
-            float pushThreshold = effectiveCombatGap + Math.Max(0.15f, brakeMargin);
-            if (!enemyBackingUp && trueFrontGap <= pushThreshold && centerAligned)
+            if (!enemyBackingUp && meleeHoldActive && centerAligned)
             {
                 // Hold current ground firmly — NEVER give in / ratchet backward on small pushback or casualties!
                 if (!_lastCommittedMovePos.IsValid)
@@ -866,20 +832,15 @@ namespace SolidWallCohesion
             }
 
             // Real open space exists ahead, enemy backing up, or anti-stalemate closing -> advance cleanly along wallFacing!
-            float pursuitLead = enemyBackingUp ? Math.Min(4.5f, enemyAwaySpeed * 1.4f + 1.0f) : 0f;
-            float advanceStep = Math.Max(0.45f, (trueFrontGap - effectiveCombatGap) + pursuitLead);
-            if (trueFrontGap <= 5.0f && !enemyBackingUp)
-            {
-                advanceStep = Math.Min(1.2f, advanceStep);
-            }
+            float pursuitLead = enemyBackingUp ? Math.Max(0f, enemyAwaySpeed * 1.4f) : 0f;
+            float advanceStep = Math.Max(0.45f, trueFrontGap + pursuitLead);
             float lateralStep = Clamp(lateralOffset, -1.2f, 1.2f);
-            if (!centerAligned && trueFrontGap <= pushThreshold)
+            if (!centerAligned && meleeHoldActive)
             {
                 advanceStep = 0f;
             }
             Vec2 finalEngage2D = myCenter + wallFacing * advanceStep + wallRight * lateralStep;
-            bool isStalematePush = effectiveCombatGap < combatGap - 0.05f;
-            if (isStalematePush || enemyBackingUp || !centerAligned)
+            if (meleeHoldActive || enemyBackingUp || !centerAligned)
             {
                 // Bypass the deadband so anti-stalemate, pursuit, and lateral line alignment respond immediately.
                 _lastCommittedMovePos = MakeSafeWorldPosition(Mission.Current.Scene, finalEngage2D, Formation);
